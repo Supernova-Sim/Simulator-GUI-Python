@@ -211,7 +211,6 @@ class SimulationRunState:
         editor_state: RocketEditorState,
     ) -> SimulationConfig:
         """Compose and validate a picklable SimulationConfig from catalog and editor state."""
-        self.invalidate()
         # Compose in calculated mode first so UI dry_mass_override_kg can be applied
         # before SimulationConfig enforces mass_mode='measured' invariants.
         base_config = compose_simulation_config(

@@ -103,6 +103,8 @@ def build_simulation_error_state(
                 else "flight"
             )
             return (stage, orig_msg, ())
+        if orig_type == "OpenMotorSimulationError":
+            return ("ballistics", orig_msg, ())
         if orig_type in {"ValidationError", "ValueError"}:
             return ("validation", orig_msg, ())
         return ("simulation", f"{orig_type}: {orig_msg}", ())
@@ -112,6 +114,9 @@ def build_simulation_error_state(
 
     if isinstance(exc, SimulationServiceError):
         return (exc.stage, exc.message, exc.alerts)
+
+    if type(exc).__name__ == "OpenMotorSimulationError":
+        return ("ballistics", str(exc), ())
 
     if isinstance(exc, FileNotFoundError):
         text = str(exc)
@@ -125,7 +130,10 @@ def build_simulation_error_state(
             )
         return ("validation", f"Asset obrigatório ausente: {text}", ())
 
-    return ("validation", str(exc), ())
+    if isinstance(exc, (ValidationError, ValueError)):
+        return ("validation", str(exc), ())
+
+    return ("simulation", f"{type(exc).__name__}: {exc}", ())
 
 
 async def execute_simulation_async(state: AppState) -> SimulationResult | None:
@@ -157,14 +165,7 @@ async def execute_simulation_async(state: AppState) -> SimulationResult | None:
         if state.auto_save_runs:
             state.save_current_run()
         return result
-    except (
-        GeometryValidationError,
-        SimulationServiceError,
-        FileNotFoundError,
-        ValidationError,
-        ValueError,
-        run.SubprocessException,
-    ) as exc:
+    except Exception as exc:
         stage, message, alerts = build_simulation_error_state(exc)
         state.run_state.set_error(message, stage=stage, alerts=alerts)
         return None
@@ -212,14 +213,7 @@ async def execute_motor_check_async(
             )
             return None
         return ballistics, safety
-    except (
-        GeometryValidationError,
-        SimulationServiceError,
-        FileNotFoundError,
-        ValidationError,
-        ValueError,
-        run.SubprocessException,
-    ) as exc:
+    except Exception as exc:
         stage, message, alerts = build_simulation_error_state(exc)
         state.run_state.set_error(message, stage=stage, alerts=alerts)
         return None
@@ -392,34 +386,39 @@ def render_simulation_page(state: AppState) -> ui.column:
 
         motor_import_dialog = render_motor_import_dialog(state, on_imported=_on_motor_imported)
 
-        if state.working_rocket_spec is not None:
-            with ui.card().classes("w-full p-3 border-l-4 border-sky-500 bg-sky-50"):
-                with ui.row().classes("w-full items-center justify-between flex-wrap gap-2"):
-                    with ui.row().classes("items-center gap-2"):
-                        ui.icon("tune").classes("text-sky-700")
-                        label_text = (
-                            f"Foguete customizado ativo na sessão: {state.working_rocket_spec.name}"
-                            + (
-                                " (alterações não salvas)"
-                                if state.has_unsaved_rocket_changes
-                                else ""
+        @ui.refreshable
+        def render_custom_rocket_banner() -> None:
+            if state.working_rocket_spec is not None:
+                with ui.card().classes("w-full p-3 border-l-4 border-sky-500 bg-sky-50"):
+                    with ui.row().classes("w-full items-center justify-between flex-wrap gap-2"):
+                        with ui.row().classes("items-center gap-2"):
+                            ui.icon("tune").classes("text-sky-700")
+                            label_text = (
+                                f"Foguete customizado ativo na sessão: "
+                                f"{state.working_rocket_spec.name}"
+                                + (
+                                    " (alterações não salvas)"
+                                    if state.has_unsaved_rocket_changes
+                                    else ""
+                                )
                             )
-                        )
-                        ui.label(label_text).classes("text-sm font-medium text-sky-900")
-                    with ui.row().classes("items-center gap-2"):
-                        ui.button(
-                            "Abrir Configuração",
-                            icon="settings",
-                            on_click=lambda: ui.navigate.to("/config"),
-                        ).props("flat dense color=primary")
-                        ui.button(
-                            "Restaurar Preset",
-                            icon="restart_alt",
-                            on_click=lambda: (
-                                state.reset_working_rocket(),
-                                ui.notify("Foguete restaurado para o preset.", type="info"),
-                            ),
-                        ).props("flat dense color=grey")
+                            ui.label(label_text).classes("text-sm font-medium text-sky-900")
+                        with ui.row().classes("items-center gap-2"):
+                            ui.button(
+                                "Abrir Configuração",
+                                icon="settings",
+                                on_click=lambda: ui.navigate.to("/config"),
+                            ).props("flat dense color=primary")
+                            ui.button(
+                                "Restaurar Preset",
+                                icon="restart_alt",
+                                on_click=lambda: (
+                                    state.reset_working_rocket(),
+                                    ui.notify("Foguete restaurado para o preset.", type="info"),
+                                ),
+                            ).props("flat dense color=grey")
+
+        render_custom_rocket_banner()
 
         with ui.card().classes("w-full p-4 shadow-sm"):
             with ui.row().classes("w-full items-center justify-between flex-wrap gap-2 mb-2"):
@@ -773,6 +772,7 @@ def render_simulation_page(state: AppState) -> ui.column:
     def _sync_controls() -> None:
         _sync_buttons()
         _refresh_mission_label()
+        render_custom_rocket_banner.refresh()
         render_results_section.refresh()
 
     async def _on_run_simulation() -> None:
@@ -809,7 +809,7 @@ def render_simulation_page(state: AppState) -> ui.column:
 
     unsub = state.subscribe(
         _sync_controls,
-        topics={StateTopic.SIMULATION, StateTopic.CATALOG},
+        topics={StateTopic.SIMULATION, StateTopic.CATALOG, StateTopic.EDITOR},
         is_alive=lambda: not root.is_deleted,
     )
     _attach_client_cleanup(unsub)

@@ -240,8 +240,15 @@ def _skin_friction_coefficient(reynolds: float, length_m: float, roughness_m: fl
     return max(smooth, rough)
 
 
+def _require_valid_mach(mach: float) -> float:
+    if isinstance(mach, bool) or not math.isfinite(mach) or mach < 0.0:
+        raise ValueError(f"mach must be finite and >= 0, got {mach!r}")
+    return float(mach)
+
+
 def skin_friction_drag_cd(rocket: RocketSpec, mach: float) -> float:
     """Return the skin-friction drag coefficient at the given Mach number."""
+    mach = _require_valid_mach(mach)
     area_ref = reference_area_m2(rocket)
     length_m = total_length_m(rocket)
     body_length_m = max(length_m - rocket.nose_cone.length_m, GEOMETRY_TOLERANCE_M)
@@ -309,6 +316,7 @@ def _fin_interference_cd(rocket: RocketSpec) -> float:
 
 def pressure_drag_cd(rocket: RocketSpec, mach: float) -> float:
     """Return nose/transition/protuberance pressure drag with the compressible rise."""
+    mach = _require_valid_mach(mach)
     incompressible_cd = (
         _nose_pressure_cd(rocket) + _protuberance_cd(rocket) + _fin_interference_cd(rocket)
     )
@@ -324,6 +332,7 @@ def pressure_drag_cd(rocket: RocketSpec, mach: float) -> float:
 
 def base_drag_coefficient(rocket: RocketSpec, mach: float) -> float:
     """Return the power-off base drag coefficient (plume attenuation applied elsewhere)."""
+    mach = _require_valid_mach(mach)
     area_ratio = base_area_m2(rocket) / reference_area_m2(rocket)
     if mach < 1.0:
         coefficient = _BASE_DRAG_SUBSONIC_OFFSET + _BASE_DRAG_SUBSONIC_SLOPE * mach**2

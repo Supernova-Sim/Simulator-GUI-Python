@@ -6,6 +6,7 @@ import hashlib
 import io
 import math
 import zipfile
+import zlib
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from xml.etree import ElementTree as ET
@@ -113,7 +114,7 @@ def _extract_xml_and_rse(raw_bytes: bytes) -> tuple[bytes, tuple[str, ...]]:
 
                 xml_bytes = archive.read(ork_candidates[0])
                 return xml_bytes, rse_names
-        except zipfile.BadZipFile as exc:
+        except (zipfile.BadZipFile, zlib.error, EOFError) as exc:
             raise OrkParseError(f"Arquivo ZIP .ork corrompido: {exc}") from exc
 
     return raw_bytes, ()
