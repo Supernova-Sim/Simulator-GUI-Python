@@ -33,6 +33,32 @@ from hefesto.services import (
 )
 
 
+def classify_run_error(exc: Exception) -> tuple[str, str, tuple[ServiceAlert, ...]]:
+    """Map domain, service, I/O, and unexpected exceptions to (stage, message, alerts)."""
+    if isinstance(exc, GeometryValidationError):
+        return ("geometry", str(exc), ())
+
+    if isinstance(exc, SimulationServiceError):
+        return (exc.stage, exc.message, exc.alerts)
+
+    if isinstance(exc, FileNotFoundError):
+        text = str(exc)
+        lowered = text.lower()
+        if "atmosphere" in lowered or ".nc" in lowered:
+            return (
+                "flight",
+                f"Arquivo atmosférico NetCDF (.nc) ausente — simulação bloqueada "
+                f"(sem fallback ISA): {text}",
+                (),
+            )
+        return ("validation", f"Asset obrigatório ausente: {text}", ())
+
+    if isinstance(exc, (ValidationError, ValueError)):
+        return ("validation", str(exc), ())
+
+    return ("simulation", f"{type(exc).__name__}: {exc}", ())
+
+
 @dataclass
 class SimulationRunState:
     """In-memory execution lifecycle, telemetry results, errors, and stale-result guards."""
@@ -289,23 +315,9 @@ class SimulationRunState:
             self.simulation_config = target_config
             self.apply_result(result, config=target_config)
             return result
-        except GeometryValidationError as exc:
-            self.last_error = str(exc)
-            self.last_error_stage = "geometry"
-            self.last_alerts = ()
-            self.status_message = f"Bloqueio geométrico: {exc}"
-            return None
-        except SimulationServiceError as exc:
-            self.last_error = exc.message
-            self.last_error_stage = exc.stage
-            self.last_alerts = exc.alerts
-            self.status_message = f"Falha na simulação ({exc.stage}): {exc.message}"
-            return None
-        except (ValidationError, ValueError, FileNotFoundError) as exc:
-            self.last_error = str(exc)
-            self.last_error_stage = "validation"
-            self.last_alerts = ()
-            self.status_message = f"Configuração inválida: {exc}"
+        except Exception as exc:
+            stage, message, alerts = classify_run_error(exc)
+            self.set_error(message, stage=stage, alerts=alerts)
             return None
 
     def run_motor_check_sync(
@@ -340,24 +352,10 @@ class SimulationRunState:
                 f"empuxo máx. {ballistics.max_thrust_n:.1f} N"
             )
             return ballistics, safety
-        except GeometryValidationError as exc:
-            self.last_error = str(exc)
-            self.last_error_stage = "geometry"
-            self.last_alerts = ()
-            self.status_message = f"Bloqueio geométrico: {exc}"
-            return None
-        except SimulationServiceError as exc:
-            self.last_error = exc.message
-            self.last_error_stage = exc.stage
-            self.last_alerts = exc.alerts
-            self.status_message = f"Falha na balística ({exc.stage}): {exc.message}"
-            return None
-        except (ValidationError, ValueError, FileNotFoundError) as exc:
-            self.last_error = str(exc)
-            self.last_error_stage = "validation"
-            self.last_alerts = ()
-            self.status_message = f"Configuração inválida: {exc}"
+        except Exception as exc:
+            stage, message, alerts = classify_run_error(exc)
+            self.set_error(message, stage=stage, alerts=alerts)
             return None
 
 
-__all__ = ["SimulationRunState"]
+__all__ = ["SimulationRunState", "classify_run_error"]

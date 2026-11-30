@@ -19,14 +19,13 @@ from frontend.pages import (
     render_simulation_page,
 )
 from frontend.state import StateTopic, create_app_state
-from hefesto.adapters.openmotor import OpenMotorSimulationError
 from hefesto.domain import (
     FlightResult,
     GeometryValidationError,
     LaunchConfig,
     SimulationResult,
 )
-from hefesto.services import preview_ork_import
+from hefesto.services import MotorBallisticsError, preview_ork_import
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -116,7 +115,7 @@ def _existing_result() -> SimulationResult:
     ("exc", "expected_stage", "expected_substr"),
     [
         (GeometryValidationError("Grain stack overflow"), "geometry", "Grain stack overflow"),
-        (OpenMotorSimulationError("Nozzle choked failure"), "ballistics", "Nozzle choked failure"),
+        (MotorBallisticsError("Nozzle choked failure"), "ballistics", "Nozzle choked failure"),
         (RuntimeError("Unexpected worker crash"), "simulation", "Unexpected worker crash"),
     ],
 )
@@ -155,7 +154,7 @@ async def test_execute_simulation_async_handles_worker_exceptions_without_corrup
     ("exc", "expected_stage", "expected_substr"),
     [
         (GeometryValidationError("Radial overflow"), "geometry", "Radial overflow"),
-        (OpenMotorSimulationError("Bad propellant"), "ballistics", "Bad propellant"),
+        (MotorBallisticsError("Bad propellant"), "ballistics", "Bad propellant"),
         (RuntimeError("Worker OOM"), "simulation", "Worker OOM"),
     ],
 )

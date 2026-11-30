@@ -25,10 +25,10 @@ from frontend.components import (
     render_telemetry_tabs,
 )
 from frontend.state import AppState, StateTopic
+from frontend.state.run_state import classify_run_error
 from hefesto.domain import (
     BallisticsResult,
     FinGeometryMode,
-    GeometryValidationError,
     MassMode,
     OutputSelection,
     SafetyReport,
@@ -96,6 +96,8 @@ def build_simulation_error_state(
                     (),
                 )
             return ("validation", f"Asset obrigatório ausente: {orig_msg}", ())
+        if orig_type == "MotorBallisticsError":
+            return ("ballistics", orig_msg, ())
         if orig_type == "SimulationServiceError":
             stage = (
                 "ballistics"
@@ -103,37 +105,11 @@ def build_simulation_error_state(
                 else "flight"
             )
             return (stage, orig_msg, ())
-        if orig_type == "OpenMotorSimulationError":
-            return ("ballistics", orig_msg, ())
         if orig_type in {"ValidationError", "ValueError"}:
             return ("validation", orig_msg, ())
         return ("simulation", f"{orig_type}: {orig_msg}", ())
 
-    if isinstance(exc, GeometryValidationError):
-        return ("geometry", str(exc), ())
-
-    if isinstance(exc, SimulationServiceError):
-        return (exc.stage, exc.message, exc.alerts)
-
-    if type(exc).__name__ == "OpenMotorSimulationError":
-        return ("ballistics", str(exc), ())
-
-    if isinstance(exc, FileNotFoundError):
-        text = str(exc)
-        lowered = text.lower()
-        if "atmosphere" in lowered or ".nc" in lowered:
-            return (
-                "flight",
-                f"Arquivo atmosférico NetCDF (.nc) ausente — simulação bloqueada "
-                f"(sem fallback ISA): {text}",
-                (),
-            )
-        return ("validation", f"Asset obrigatório ausente: {text}", ())
-
-    if isinstance(exc, (ValidationError, ValueError)):
-        return ("validation", str(exc), ())
-
-    return ("simulation", f"{type(exc).__name__}: {exc}", ())
+    return classify_run_error(exc)
 
 
 async def execute_simulation_async(state: AppState) -> SimulationResult | None:
@@ -567,7 +543,9 @@ def render_simulation_page(state: AppState) -> ui.column:
                     step=0.5,
                 ).classes("w-full")
                 launch_inputs["inclination"].on_value_change(
-                    lambda e: _update_launch(
+                    lambda e: None
+                    if syncing_controls[0]
+                    else _update_launch(
                         state,
                         inclination_deg=e.value,
                         control=launch_inputs["inclination"],
@@ -581,7 +559,9 @@ def render_simulation_page(state: AppState) -> ui.column:
                     step=5.0,
                 ).classes("w-full")
                 launch_inputs["heading"].on_value_change(
-                    lambda e: _update_launch(
+                    lambda e: None
+                    if syncing_controls[0]
+                    else _update_launch(
                         state, heading_deg=e.value, control=launch_inputs["heading"]
                     )
                 )
@@ -592,7 +572,9 @@ def render_simulation_page(state: AppState) -> ui.column:
                     step=0.5,
                 ).classes("w-full")
                 launch_inputs["rail_length"].on_value_change(
-                    lambda e: _update_launch(
+                    lambda e: None
+                    if syncing_controls[0]
+                    else _update_launch(
                         state, rail_length_m=e.value, control=launch_inputs["rail_length"]
                     )
                 )
@@ -603,13 +585,17 @@ def render_simulation_page(state: AppState) -> ui.column:
                     step=30.0,
                 ).classes("w-full")
                 launch_inputs["max_time"].on_value_change(
-                    lambda e: _update_launch(
+                    lambda e: None
+                    if syncing_controls[0]
+                    else _update_launch(
                         state, max_time_s=e.value, control=launch_inputs["max_time"]
                     )
                 )
                 mutable_controls.extend(launch_inputs.values())
 
             def _set_dry_mass_override(raw_value: float | int | None) -> None:
+                if syncing_controls[0]:
+                    return
                 state.dry_mass_override_kg = (
                     float(raw_value) if raw_value is not None else None
                 )
@@ -629,6 +615,8 @@ def render_simulation_page(state: AppState) -> ui.column:
                 mutable_controls.append(mass_override_input)
 
                 def _on_mass_mode_change(val: object) -> None:
+                    if syncing_controls[0]:
+                        return
                     mode: MassMode = "measured" if val == "measured" else "calculated"
                     state.mass_mode = mode
                     mass_override_input.set_visibility(mode == "measured")
@@ -643,6 +631,8 @@ def render_simulation_page(state: AppState) -> ui.column:
                 ).classes("w-full")
 
                 def _on_fin_mode_change(val: object) -> None:
+                    if syncing_controls[0]:
+                        return
                     mode: FinGeometryMode = "trapezoidal" if val == "trapezoidal" else "freeform"
                     state.fin_geometry_mode = mode
                     state.invalidate_simulation_results(clear_ballistics=True)
@@ -661,7 +651,9 @@ def render_simulation_page(state: AppState) -> ui.column:
                     step=0.05,
                 ).classes("w-full")
                 drag_factor_input.on_value_change(
-                    lambda e: _set_positive_factor(
+                    lambda e: None
+                    if syncing_controls[0]
+                    else _set_positive_factor(
                         state, "drag_factor", e.value, control=drag_factor_input
                     )
                 )
@@ -672,7 +664,9 @@ def render_simulation_page(state: AppState) -> ui.column:
                     step=0.05,
                 ).classes("w-full")
                 thrust_factor_input.on_value_change(
-                    lambda e: _set_positive_factor(
+                    lambda e: None
+                    if syncing_controls[0]
+                    else _set_positive_factor(
                         state, "thrust_factor", e.value, control=thrust_factor_input
                     )
                 )
@@ -686,16 +680,20 @@ def render_simulation_page(state: AppState) -> ui.column:
                 )
 
             with ui.row().classes("w-full items-center gap-6 mt-2 flex-wrap"):
-                ui.select(
+                ode_solver_select = ui.select(
                     options=list(_ODE_SOLVER_OPTIONS),
                     value=state.launch_config.ode_solver,
                     label="Integrador ODE",
-                    on_change=lambda e: _update_launch(state, ode_solver=str(e.value)),
+                    on_change=lambda e: None
+                    if syncing_controls[0]
+                    else _update_launch(state, ode_solver=str(e.value)),
                 ).classes("w-40")
-                ui.switch(
+                terminate_apogee_switch = ui.switch(
                     "Encerrar no Apogeu (terminate_on_apogee)",
                     value=state.launch_config.terminate_on_apogee,
-                    on_change=lambda e: _update_launch(
+                    on_change=lambda e: None
+                    if syncing_controls[0]
+                    else _update_launch(
                         state, terminate_on_apogee=bool(e.value)
                     ),
                 )
@@ -769,8 +767,33 @@ def render_simulation_page(state: AppState) -> ui.column:
         else:
             save_snapshot_btn.disable()
 
+    def _sync_scalar_controls() -> None:
+        if syncing_controls[0]:
+            return
+        syncing_controls[0] = True
+        try:
+            _sync_launch_controls()
+            if drag_factor_input.value != state.drag_factor:
+                drag_factor_input.value = state.drag_factor
+            if thrust_factor_input.value != state.thrust_factor:
+                thrust_factor_input.value = state.thrust_factor
+            if mass_mode_select.value != state.mass_mode:
+                mass_mode_select.value = state.mass_mode
+            mass_override_input.set_visibility(state.mass_mode == "measured")
+            if mass_override_input.value != state.dry_mass_override_kg:
+                mass_override_input.value = state.dry_mass_override_kg
+            if fin_mode_select.value != state.fin_geometry_mode:
+                fin_mode_select.value = state.fin_geometry_mode
+            if ode_solver_select.value != state.launch_config.ode_solver:
+                ode_solver_select.value = state.launch_config.ode_solver
+            if terminate_apogee_switch.value != state.launch_config.terminate_on_apogee:
+                terminate_apogee_switch.value = state.launch_config.terminate_on_apogee
+        finally:
+            syncing_controls[0] = False
+
     def _sync_controls() -> None:
         _sync_buttons()
+        _sync_scalar_controls()
         _refresh_mission_label()
         render_custom_rocket_banner.refresh()
         render_results_section.refresh()

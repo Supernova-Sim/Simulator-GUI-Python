@@ -90,6 +90,18 @@ class SimulationServiceError(RuntimeError):
         return (type(self), (self.message, self.alerts, self.stage))
 
 
+class MotorBallisticsError(SimulationServiceError):
+    """Typed service-layer error wrapping OpenMotor internal ballistics failures."""
+
+    def __init__(
+        self,
+        message: str,
+        alerts: tuple[ServiceAlert, ...] = (),
+        stage: str = "ballistics",
+    ) -> None:
+        super().__init__(message, alerts=alerts, stage=stage)
+
+
 def _convert_alerts(alerts: tuple[OpenMotorAlert, ...]) -> tuple[ServiceAlert, ...]:
     return tuple(
         ServiceAlert(
@@ -160,10 +172,9 @@ def run_motor_ballistics(
     try:
         return run_openmotor_ric(ric_path, overrides, motor_name=motor_name)
     except OpenMotorSimulationError as exc:
-        raise SimulationServiceError(
+        raise MotorBallisticsError(
             str(exc),
             alerts=_convert_alerts(exc.alerts),
-            stage="ballistics",
         ) from exc
 
 
@@ -812,6 +823,7 @@ def inspect_saved_motor(
 
 
 __all__ = [
+    "MotorBallisticsError",
     "ServiceAlert",
     "SimulationServiceError",
     "build_motor_spec",

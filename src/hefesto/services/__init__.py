@@ -47,6 +47,7 @@ from hefesto.services.motor_discovery_service import (
     import_openmotor_ric,
 )
 from hefesto.services.motor_service import (
+    MotorBallisticsError,
     ServiceAlert,
     SimulationServiceError,
     build_motor_spec,
@@ -115,6 +116,7 @@ __all__ = [
     "DEFAULT_TARGET_CASE_SAFETY_FACTOR",
     "CASING_MATERIAL_DENSITY_PRESETS",
     "CASING_MATERIAL_LABELS",
+    "MotorBallisticsError",
     "ServiceAlert",
     "SimulationServiceError",
     "asset_exists",
