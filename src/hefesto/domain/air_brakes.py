@@ -216,11 +216,23 @@ class AirBrakeHardwareSpec(BaseModel):
     override_rocket_drag: bool = False
     drag_model: AirBrakeDragModel = Field(default_factory=AirBrakeAnalyticalDragSpec)
     actuator: AirBrakeActuatorSpec = Field(default_factory=AirBrakeActuatorSpec)
+    axial_position_m: float | None = Field(default=None, ge=0.0)
+    module_length_m: float = Field(default=0.12, gt=0.0)
+    clearance_m: float = Field(default=0.015, ge=0.0)
+    mass_kg: float = Field(default=0.0, ge=0.0)
+    linked_point_mass_id: str | None = None
 
     @field_validator("name")
     @classmethod
     def _validate_name(cls, value: str) -> str:
         return require_non_empty_text(value, "name")
+
+    @field_validator("linked_point_mass_id")
+    @classmethod
+    def _validate_linked_point_mass_id(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return require_non_empty_text(value, "linked_point_mass_id")
 
 
 class ConstantDeploymentStrategy(BaseModel):
@@ -352,6 +364,120 @@ class AirBrakeControllerProtocol(Protocol):
         ...
 
 
+ExclusionZoneReason = Literal[
+    "nose_cone",
+    "motor_casing",
+    "fin_tabs",
+    "internal_tube",
+    "parachute",
+    "point_mass",
+    "rail_buttons",
+    "custom",
+]
+ExclusionZoneSeverity = Literal["hard", "advisory"]
+PlacementRankKind = Literal[
+    "closest_to_burnout_cg",
+    "closest_stabilizing",
+    "current_position",
+]
+
+
+class AxialExclusionZone(BaseModel):
+    """Blocked or advisory axial interval along the rocket nose_to_tail axis."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", allow_inf_nan=False)
+
+    zone_id: str
+    label: str
+    reason: ExclusionZoneReason
+    x_start_m: float = Field(ge=0.0)
+    x_end_m: float = Field(ge=0.0)
+    severity: ExclusionZoneSeverity
+
+    @field_validator("zone_id", "label")
+    @classmethod
+    def _validate_text(cls, value: str) -> str:
+        return require_non_empty_text(value, "zone text")
+
+    @model_validator(mode="after")
+    def _validate_interval(self) -> AxialExclusionZone:
+        if self.x_end_m < self.x_start_m:
+            raise ValueError(
+                f"x_end_m ({self.x_end_m}) must be >= x_start_m ({self.x_start_m})"
+            )
+        return self
+
+
+class FreeAxialBay(BaseModel):
+    """Contiguous unobstructed fuselage bay able to house the air-brake module."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", allow_inf_nan=False)
+
+    bay_id: str
+    x_start_m: float = Field(ge=0.0)
+    x_end_m: float = Field(ge=0.0)
+    length_m: float = Field(gt=0.0)
+    usable_center_min_m: float = Field(ge=0.0)
+    usable_center_max_m: float = Field(ge=0.0)
+
+    @field_validator("bay_id")
+    @classmethod
+    def _validate_bay_id(cls, value: str) -> str:
+        return require_non_empty_text(value, "bay_id")
+
+    @model_validator(mode="after")
+    def _validate_bounds(self) -> FreeAxialBay:
+        if self.x_end_m < self.x_start_m:
+            raise ValueError(
+                f"x_end_m ({self.x_end_m}) must be >= x_start_m ({self.x_start_m})"
+            )
+        if self.usable_center_max_m < self.usable_center_min_m:
+            raise ValueError(
+                f"usable_center_max_m ({self.usable_center_max_m}) must be >= "
+                f"usable_center_min_m ({self.usable_center_min_m})"
+            )
+        return self
+
+
+class AirBrakePlacementCandidate(BaseModel):
+    """Evaluated axial station for the air-brake module with coupled burnout CG shift."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", allow_inf_nan=False)
+
+    rank_kind: PlacementRankKind
+    bay_id: str | None = None
+    axial_position_m: float = Field(ge=0.0)
+    burnout_cg_before_m: float
+    burnout_cg_after_m: float
+    offset_from_burnout_cg_m: float
+    offset_from_burnout_cg_cal: float
+    distance_to_fin_leading_edge_m: float | None = None
+    burnout_static_margin_cal: float | None = None
+    loaded_static_margin_cal: float | None = None
+    is_valid: bool
+    warnings: tuple[str, ...] = ()
+
+
+class AirBrakePlacementReport(BaseModel):
+    """Complete air-brake packaging, exclusion-zone, and burnout-CG placement analysis."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", allow_inf_nan=False)
+
+    burnout_cg_m: float
+    loaded_cg_m: float | None = None
+    cp_axial_m: float | None = None
+    fuselage_start_m: float = Field(ge=0.0)
+    fuselage_end_m: float = Field(ge=0.0)
+    module_length_m: float = Field(gt=0.0)
+    clearance_m: float = Field(ge=0.0)
+    effective_module_mass_kg: float = Field(ge=0.0)
+    exclusion_zones: tuple[AxialExclusionZone, ...] = ()
+    free_bays: tuple[FreeAxialBay, ...] = ()
+    recommended_closest: AirBrakePlacementCandidate | None = None
+    recommended_stabilizing: AirBrakePlacementCandidate | None = None
+    current_evaluation: AirBrakePlacementCandidate | None = None
+
+
 __all__ = [
     "AirBrakeActuatorSpec",
     "AirBrakeAnalyticalDragSpec",
@@ -362,10 +488,17 @@ __all__ = [
     "AirBrakeCsvTableDragSpec",
     "AirBrakeDragModel",
     "AirBrakeHardwareSpec",
+    "AirBrakePlacementCandidate",
+    "AirBrakePlacementReport",
     "AirBrakeStepInput",
     "AirBrakeStepOutput",
     "AirBrakeTelemetrySample",
+    "AxialExclusionZone",
     "ConstantDeploymentStrategy",
+    "ExclusionZoneReason",
+    "ExclusionZoneSeverity",
+    "FreeAxialBay",
+    "PlacementRankKind",
     "ScheduledDeploymentStrategy",
     "TargetApogeeStrategy",
     "validate_air_brake_drag_table",

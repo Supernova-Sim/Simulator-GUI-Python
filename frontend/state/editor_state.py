@@ -15,6 +15,7 @@ from hefesto.domain import (
     AirBrakeControlSpec,
     AirBrakeCsvTableDragSpec,
     AirBrakeHardwareSpec,
+    AirBrakePlacementCandidate,
     CasingResizeResult,
     CasingScalingMode,
     DragSource,
@@ -26,6 +27,8 @@ from hefesto.domain import (
     MotorSpec,
     OrkImportSummary,
     OutputSelection,
+    PointMassComponent,
+    RocketComponent,
     RocketSpec,
     SimulationConfig,
     SurfaceFinish,
@@ -34,6 +37,7 @@ from hefesto.services import (
     DEFAULT_MIN_CASE_SAFETY_FACTOR,
     DEFAULT_ROCKET_ID,
     DEFAULT_TARGET_CASE_SAFETY_FACTOR,
+    analyze_working_air_brake_placement,
     auto_size_rocket_motor_casing,
     estimate_motor_casing_fixed_hardware_mass_kg,
     import_and_save_ork_rocket,
@@ -89,6 +93,7 @@ class RocketEditorState:
     selected_component_id: str | None = None
     blueprint_view_mode: BlueprintViewMode = "cutaway"
     baseline_blueprint_snapshot: RocketSpec | None = None
+    show_air_brake_placement_overlay: bool = False
     _topic_notifier: Callable[[StateTopic], None] | None = field(
         default=None, repr=False, compare=False
     )
@@ -96,6 +101,12 @@ class RocketEditorState:
     def bind_topic_notifier(self, notifier: Callable[[StateTopic], None] | None) -> None:
         """Bind a topic-scoped notification callback (e.g. AppState.notify)."""
         self._topic_notifier = notifier
+
+    def _emit_topics(self, *topics: StateTopic) -> None:
+        if self._topic_notifier is None:
+            return
+        for topic in topics:
+            self._topic_notifier(topic)
 
     def select_blueprint_component(self, component_id: str | None) -> str | None:
         """Select or clear the highlighted component in the 2D blueprint and emit EDITOR."""
@@ -168,6 +179,7 @@ class RocketEditorState:
         self.air_brakes_csv_points = ()
         self.baseline_blueprint_snapshot = reloaded
         self.selected_component_id = None
+        self.show_air_brake_placement_overlay = False
         return reloaded
 
     def save_working_rocket_preset(
@@ -641,6 +653,138 @@ class RocketEditorState:
         """Update mission-level AirBrakeControlSpec in session editor state."""
         self.air_brakes_control = control
         return control
+
+    def set_show_air_brake_placement_overlay(self, visible: bool) -> bool:
+        """Toggle air-brake exclusion/bay overlay on the 2D Blueprint and emit EDITOR."""
+        self.show_air_brake_placement_overlay = visible
+        self._emit_topics(StateTopic.EDITOR)
+        return self.show_air_brake_placement_overlay
+
+    @staticmethod
+    def _move_linked_point_mass(
+        rocket: RocketSpec,
+        linked_id: str | None,
+        new_position_m: float,
+    ) -> RocketSpec:
+        if not linked_id:
+            return rocket
+        cleaned = linked_id.strip()
+        if not cleaned:
+            return rocket
+        lower = cleaned.lower()
+        moved = False
+        updated_components: list[RocketComponent] = []
+        for idx, comp in enumerate(rocket.components):
+            if (
+                not moved
+                and isinstance(comp, PointMassComponent)
+                and (
+                    comp.name == cleaned
+                    or f"component:{idx}" == cleaned
+                    or comp.name.lower() == lower
+                )
+            ):
+                updated_components.append(comp.model_copy(update={"position_m": new_position_m}))
+                moved = True
+            else:
+                updated_components.append(comp)
+        if not moved:
+            return rocket
+        return recalculate_rocket_structure(
+            rocket.model_copy(update={"components": tuple(updated_components)})
+        )
+
+    def set_air_brake_axial_position(
+        self,
+        axial_position_m: float | None,
+        *,
+        selected_rocket_id: str,
+        selected_motor_id: str | None,
+    ) -> RocketSpec:
+        """Update air-brake axial station (and linked point mass atomically) and emit topics."""
+        hardware = self.ensure_air_brakes_hardware(
+            selected_rocket_id=selected_rocket_id,
+            selected_motor_id=selected_motor_id,
+        )
+        rocket = self.ensure_working_rocket(selected_rocket_id, selected_motor_id)
+        resolved_pos = None if axial_position_m is None else float(axial_position_m)
+        updated_hw = hardware.model_copy(update={"axial_position_m": resolved_pos})
+        updated_rocket = rocket.model_copy(update={"air_brakes": updated_hw})
+        if resolved_pos is not None and updated_hw.linked_point_mass_id is not None:
+            updated_rocket = self._move_linked_point_mass(
+                updated_rocket,
+                updated_hw.linked_point_mass_id,
+                resolved_pos,
+            )
+        result = self.update_working_rocket(updated_rocket)
+        self._emit_topics(StateTopic.EDITOR, StateTopic.SIMULATION)
+        return result
+
+    def set_air_brake_packaging(
+        self,
+        *,
+        module_length_m: float | None = None,
+        clearance_m: float | None = None,
+        mass_kg: float | None = None,
+        linked_point_mass_id: str | None = None,
+        clear_linked_point_mass: bool = False,
+        selected_rocket_id: str,
+        selected_motor_id: str | None,
+    ) -> RocketSpec:
+        """Update air-brake module packaging dimensions/mass/link and emit topics."""
+        hardware = self.ensure_air_brakes_hardware(
+            selected_rocket_id=selected_rocket_id,
+            selected_motor_id=selected_motor_id,
+        )
+        rocket = self.ensure_working_rocket(selected_rocket_id, selected_motor_id)
+        updates: dict[str, object] = {}
+        if module_length_m is not None:
+            updates["module_length_m"] = float(module_length_m)
+        if clearance_m is not None:
+            updates["clearance_m"] = float(clearance_m)
+        if mass_kg is not None:
+            updates["mass_kg"] = float(mass_kg)
+        if clear_linked_point_mass:
+            updates["linked_point_mass_id"] = None
+        elif linked_point_mass_id is not None:
+            cleaned = linked_point_mass_id.strip()
+            updates["linked_point_mass_id"] = cleaned or None
+        updated_hw = AirBrakeHardwareSpec.model_validate({**hardware.model_dump(), **updates})
+        updated_rocket = rocket.model_copy(update={"air_brakes": updated_hw})
+        result = self.update_working_rocket(updated_rocket)
+        self._emit_topics(StateTopic.EDITOR, StateTopic.SIMULATION)
+        return result
+
+    def apply_recommended_air_brake_position(
+        self,
+        kind: Literal["closest", "stabilizing"] = "closest",
+        *,
+        selected_rocket_id: str,
+        selected_motor_id: str | None,
+    ) -> AirBrakePlacementCandidate:
+        """Apply the recommended burnout-CG air-brake station to working_rocket_spec."""
+        self.ensure_air_brakes_hardware(
+            selected_rocket_id=selected_rocket_id,
+            selected_motor_id=selected_motor_id,
+        )
+        rocket = self.ensure_working_rocket(selected_rocket_id, selected_motor_id)
+        report = analyze_working_air_brake_placement(rocket, motor=rocket.motor)
+        candidate = (
+            report.recommended_stabilizing
+            if kind == "stabilizing"
+            else report.recommended_closest
+        )
+        if candidate is None:
+            raise ValueError(
+                "Nenhuma baia livre disponível comporta o módulo de air brake "
+                f"para o critério '{kind}'."
+            )
+        self.set_air_brake_axial_position(
+            candidate.axial_position_m,
+            selected_rocket_id=selected_rocket_id,
+            selected_motor_id=selected_motor_id,
+        )
+        return candidate
 
     def sync_from_simulation_config(self, config: SimulationConfig) -> None:
         """Mirror scalar UI fields from an externally supplied SimulationConfig."""

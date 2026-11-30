@@ -18,6 +18,7 @@ from hefesto.physics.aerodynamics import (
     base_drag_coefficient,
     body_tubes,
     compute_analytical_drag_curves,
+    compute_barrowman_cp,
     plume_area_fraction,
     plume_relief_fraction,
     pressure_drag_cd,
@@ -25,6 +26,7 @@ from hefesto.physics.aerodynamics import (
     skin_friction_drag_cd,
     total_length_m,
 )
+from hefesto.physics.air_brake_placement import analyze_air_brake_placement
 from hefesto.physics.air_brakes import (
     DeterministicAirBrakeController,
     build_constant_air_brake_drag_table,
@@ -144,6 +146,8 @@ __all__ = [
     "compute_air_brake_normal_force_n",
     "compute_analytical_air_brake_drag_table",
     "compute_analytical_drag_curves",
+    "compute_barrowman_cp",
+    "analyze_air_brake_placement",
     "plume_area_fraction",
     "plume_relief_fraction",
     "PLUME_RELIEF_EFFICIENCY",

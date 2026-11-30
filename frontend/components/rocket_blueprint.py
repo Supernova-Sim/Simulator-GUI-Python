@@ -12,13 +12,18 @@ from nicegui.events import GenericEventArguments
 from frontend.state.editor_state import BlueprintViewMode
 from frontend.state.topics import StateTopic
 from hefesto.domain import (
+    AirBrakePlacementReport,
     BlueprintComponentKind,
     BlueprintMarker,
     BlueprintMarkerKind,
     BlueprintPolygon,
     RocketBlueprintGeometry,
 )
-from hefesto.services import build_working_rocket_blueprint
+from hefesto.services import (
+    analyze_working_air_brake_placement,
+    build_working_rocket_blueprint,
+    compute_working_rocket_stability,
+)
 
 if TYPE_CHECKING:
     from frontend.state import AppState
@@ -131,12 +136,89 @@ def _render_marker_svg(
     return "".join(parts)
 
 
+def _render_placement_overlay_svg(
+    report: AirBrakePlacementReport,
+    *,
+    pad_left: float,
+    scale_x: float,
+    top_y: float,
+    bottom_y: float,
+) -> str:
+    """Render translucent blocked zones, free bays, and optimal x_ab* marker on the SVG."""
+    band_h = max(12.0, bottom_y - top_y)
+    parts: list[str] = ['<g data-layer="air_brake_placement_overlay">']
+
+    for zone in report.exclusion_zones:
+        x0 = pad_left + zone.x_start_m * scale_x
+        x1 = pad_left + zone.x_end_m * scale_x
+        w = max(2.0, x1 - x0)
+        is_hard = zone.severity == "hard"
+        fill = "#EF4444" if is_hard else "#F59E0B"
+        stroke = "#F87171" if is_hard else "#FBBF24"
+        opacity = "0.18" if is_hard else "0.22"
+        kind_tag = "Bloqueada" if is_hard else "Alerta"
+        title = html.escape(
+            f"{kind_tag} ({zone.reason}): {zone.label} "
+            f"[{zone.x_start_m:.3f}, {zone.x_end_m:.3f}] m"
+        )
+        esc_zid = html.escape(zone.zone_id, quote=True)
+        parts.append(
+            f'<rect x="{x0:.2f}" y="{top_y:.2f}" width="{w:.2f}" height="{band_h:.2f}" '
+            f'fill="{fill}" fill-opacity="{opacity}" stroke="{stroke}" stroke-width="0.8" '
+            f'stroke-dasharray="3 2" data-zone-id="{esc_zid}" pointer-events="all">'
+            f"<title>{title}</title></rect>"
+        )
+
+    for bay in report.free_bays:
+        x0 = pad_left + bay.x_start_m * scale_x
+        x1 = pad_left + bay.x_end_m * scale_x
+        w = max(2.0, x1 - x0)
+        title = html.escape(
+            f"Baia Livre {bay.bay_id}: [{bay.x_start_m:.3f}, {bay.x_end_m:.3f}] m "
+            f"(L={bay.length_m * 1000.0:.0f} mm · centro útil "
+            f"[{bay.usable_center_min_m:.3f}, {bay.usable_center_max_m:.3f}] m)"
+        )
+        esc_bid = html.escape(bay.bay_id, quote=True)
+        parts.append(
+            f'<rect x="{x0:.2f}" y="{top_y:.2f}" width="{w:.2f}" height="{band_h:.2f}" '
+            f'fill="#10B981" fill-opacity="0.16" stroke="#34D399" stroke-width="1.2" '
+            f'stroke-dasharray="4 2" data-bay-id="{esc_bid}" pointer-events="all">'
+            f"<title>{title}</title></rect>"
+        )
+
+    rec = report.recommended_closest
+    if rec is not None:
+        rx = pad_left + rec.axial_position_m * scale_x
+        cg_x = pad_left + rec.burnout_cg_after_m * scale_x
+        delta_mm = rec.offset_from_burnout_cg_m * 1000.0
+        rec_label = html.escape(f"x_ab*={rec.axial_position_m:.3f}m (Δ={delta_mm:+.0f}mm)")
+        parts.append(
+            f'<line x1="{rx:.2f}" y1="{top_y:.2f}" x2="{rx:.2f}" y2="{bottom_y:.2f}" '
+            f'stroke="#E879F9" stroke-width="1.8" stroke-dasharray="5 3" />'
+        )
+        if abs(rx - cg_x) > 3.0:
+            callout_y = top_y + 14.0
+            parts.append(
+                f'<line x1="{cg_x:.2f}" y1="{callout_y:.2f}" x2="{rx:.2f}" y2="{callout_y:.2f}" '
+                f'stroke="#E879F9" stroke-width="1.2" />'
+            )
+        parts.append(
+            f'<text x="{rx:.2f}" y="{top_y + 11.0:.2f}" text-anchor="middle" '
+            f'fill="#F0ABFC" font-size="9.5" font-family="ui-monospace, monospace" '
+            f'font-weight="600">{rec_label}</text>'
+        )
+
+    parts.append("</g>")
+    return "".join(parts)
+
+
 def build_rocket_blueprint_svg(
     geometry: RocketBlueprintGeometry,
     *,
     view_mode: BlueprintViewMode = "cutaway",
     selected_component_id: str | None = None,
     baseline_geometry: RocketBlueprintGeometry | None = None,
+    placement_report: AirBrakePlacementReport | None = None,
     width_px: int = 960,
     height_px: int = 300,
 ) -> str:
@@ -219,6 +301,18 @@ def build_rocket_blueprint_svg(
                 )
             )
         svg_parts.append("</g>")
+
+    # Air-brake placement overlay (behind vehicle shapes so component click targets stay on top)
+    if placement_report is not None:
+        svg_parts.append(
+            _render_placement_overlay_svg(
+                placement_report,
+                pad_left=pad_left,
+                scale_x=scale_x,
+                top_y=pad_top + 4.0,
+                bottom_y=height_px - pad_bottom - 4.0,
+            )
+        )
 
     # Visible shapes ordered: external -> internal -> control
     layer_order = (
@@ -352,11 +446,32 @@ def render_rocket_blueprint(state: AppState) -> ui.card:
             if view_mode == "ghost_diff" and baseline_rocket is not None
             else None
         )
+        placement_report: AirBrakePlacementReport | None = None
+        if state.editor_state.show_air_brake_placement_overlay:
+            try:
+                placement_report = analyze_working_air_brake_placement(rocket, motor=rocket.motor)
+            except ValueError:
+                placement_report = None
+        stability_text = ""
+        try:
+            stability = compute_working_rocket_stability(rocket, motor=rocket.motor)
+            loaded_part = (
+                f" · SM carregado={stability.static_margin_loaded_cal:.2f} cal"
+                if stability.static_margin_loaded_cal is not None
+                else ""
+            )
+            stability_text = (
+                f" · CP={stability.cp_axial_m:.3f} m · "
+                f"SM seco={stability.static_margin_dry_cal:.2f} cal{loaded_part}"
+            )
+        except ValueError:
+            stability_text = ""
         svg_markup = build_rocket_blueprint_svg(
             geometry,
             view_mode=view_mode,
             selected_component_id=selected_id,
             baseline_geometry=baseline_geometry,
+            placement_report=placement_report,
         )
 
         with ui.row().classes("w-full items-center justify-between flex-wrap gap-2 mb-2"):
@@ -367,7 +482,7 @@ def render_rocket_blueprint(state: AppState) -> ui.card:
                 ui.label(
                     f"L={geometry.total_length_m:.3f} m · "
                     f"R_max={geometry.max_radius_m * 1000.0:.1f} mm · "
-                    f"Referencial nose_to_tail"
+                    f"Referencial nose_to_tail{stability_text}"
                 ).classes("text-xs text-slate-400")
 
             def _on_mode_change(val: object) -> None:

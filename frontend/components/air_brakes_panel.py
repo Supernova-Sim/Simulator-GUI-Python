@@ -6,11 +6,20 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Literal
 
 from nicegui import context, ui
-from nicegui.events import UploadEventArguments
+from nicegui.events import GenericEventArguments, UploadEventArguments
 from pydantic import ValidationError
 
 from frontend.state.topics import StateTopic
-from frontend.theme import CLS_BANNER_WARN, CLS_CARD, CLS_TEXT, CLS_TEXT_MUTED
+from frontend.theme import (
+    CLS_BANNER_FAIL,
+    CLS_BANNER_OK,
+    CLS_BANNER_WARN,
+    CLS_CARD,
+    CLS_CARD_MUTED,
+    CLS_SCROLL_LIST,
+    CLS_TEXT,
+    CLS_TEXT_MUTED,
+)
 
 if TYPE_CHECKING:
     from frontend.state import AppState
@@ -24,9 +33,11 @@ from hefesto.domain import (
     AirBrakeDragModel,
     AirBrakeHardwareSpec,
     ConstantDeploymentStrategy,
+    PointMassComponent,
     ScheduledDeploymentStrategy,
     TargetApogeeStrategy,
 )
+from hefesto.services import analyze_working_air_brake_placement
 
 AIR_BRAKE_DRAG_MODEL_OPTIONS: dict[str, str] = {
     "analytical": "Analítico (Placa Plana)",
@@ -181,6 +192,7 @@ def _switch_drag_model_kind(
 
 def render_air_brakes_panel(state: AppState) -> ui.column:
     """Render Air Brakes hardware (rocket) and control (mission) configuration panel."""
+    state.editor_state.bind_topic_notifier(state.notify)
     root = ui.column().classes("w-full gap-3")
 
     @ui.refreshable
@@ -374,6 +386,11 @@ def render_air_brakes_panel(state: AppState) -> ui.column:
                                 dead_time_s=float(dead_in.value or 0.0),
                                 clamp=bool(clamp_sw.value),
                             ),
+                            axial_position_m=hardware.axial_position_m,
+                            module_length_m=hardware.module_length_m,
+                            clearance_m=hardware.clearance_m,
+                            mass_kg=hardware.mass_kg,
+                            linked_point_mass_id=hardware.linked_point_mass_id,
                         )
                         apply_air_brakes_hardware_change(state, updated_hw)
                         ui.notify("Hardware de Air Brakes atualizado.", type="positive")
@@ -383,6 +400,250 @@ def render_air_brakes_panel(state: AppState) -> ui.column:
                 ui.button("Aplicar Hardware", icon="check", on_click=_apply_hardware).props(
                     "outline color=primary size=sm"
                 ).classes("mt-3")
+
+        # ------------------------------------------------------------------
+        # 1B. Assistente de Posicionamento (CG sem Propelente)
+        # ------------------------------------------------------------------
+        if hardware is not None:
+            report = analyze_working_air_brake_placement(rocket, motor=rocket.motor)
+            cur_eval = report.current_evaluation
+            rec_closest = report.recommended_closest
+            rec_stab = report.recommended_stabilizing
+            default_pos = (
+                hardware.axial_position_m
+                if hardware.axial_position_m is not None
+                else (
+                    rec_closest.axial_position_m
+                    if rec_closest is not None
+                    else report.burnout_cg_m
+                )
+            )
+            slider_min = round(report.fuselage_start_m, 3)
+            slider_max = round(max(report.fuselage_end_m, slider_min + 0.05), 3)
+            slider_val = round(min(slider_max, max(slider_min, default_pos)), 3)
+
+            with ui.card().classes(f"w-full p-4 shadow-sm {CLS_CARD}"):
+                with ui.row().classes("w-full items-center justify-between flex-wrap gap-2 mb-2"):
+                    ui.label("Assistente de Posicionamento (CG sem Propelente)").classes(
+                        f"text-base font-semibold {CLS_TEXT}"
+                    )
+                    ui.switch(
+                        "Exibir mapa de zonas no Blueprint",
+                        value=state.editor_state.show_air_brake_placement_overlay,
+                        on_change=lambda e: state.editor_state.set_show_air_brake_placement_overlay(
+                            bool(e.value)
+                        ),
+                    )
+
+                pm_options: dict[str, str] = {"": "Nenhuma (massa própria)"}
+                for comp in rocket.components:
+                    if isinstance(comp, PointMassComponent):
+                        pm_options[comp.name] = (
+                            f"{comp.name} ({comp.mass_kg:.3f} kg @ {comp.position_m:.3f} m)"
+                        )
+                linked_val = hardware.linked_point_mass_id or ""
+                if linked_val and linked_val not in pm_options:
+                    pm_options[linked_val] = linked_val
+
+                with ui.row().classes("w-full items-center gap-3 flex-wrap"):
+                    ui.label(
+                        f"Estação axial x_ab [{slider_min:.3f} – {slider_max:.3f} m]:"
+                    ).classes(f"text-xs {CLS_TEXT_MUTED}")
+                    pos_slider = ui.slider(
+                        min=slider_min,
+                        max=slider_max,
+                        step=0.005,
+                        value=slider_val,
+                    ).classes("flex-1 min-w-48")
+                    pos_num = ui.number(
+                        label="Posição Axial x_ab (m)",
+                        value=slider_val,
+                        min=0.0,
+                        step=0.005,
+                        format="%.3f",
+                    ).classes("w-44")
+
+                def _commit_axial_pos(raw_val: object) -> None:
+                    if raw_val is None or isinstance(raw_val, bool):
+                        return
+                    try:
+                        val_m = float(str(raw_val))
+                        state.editor_state.set_air_brake_axial_position(
+                            val_m,
+                            selected_rocket_id=state.catalog_state.selected_rocket_id,
+                            selected_motor_id=state.catalog_state.selected_motor_id,
+                        )
+                        state.run_state.invalidate()
+                        state.run_state.clear_error()
+                    except (ValidationError, ValueError) as exc:
+                        ui.notify(f"Posição axial inválida: {exc}", type="negative")
+
+                def _on_slider_change(e: GenericEventArguments) -> None:
+                    val = e.args
+                    if isinstance(val, (int, float)):
+                        pos_num.value = round(float(val), 3)
+                        _commit_axial_pos(float(val))
+
+                pos_slider.on("change", _on_slider_change, throttle=0.1)
+                pos_num.on("change", lambda e: _commit_axial_pos(e.value))
+
+                with ui.grid(columns=4).classes(
+                    "w-full gap-3 grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 mt-2"
+                ):
+                    mod_len_in = ui.number(
+                        label="Comprimento do Módulo (m)",
+                        value=hardware.module_length_m,
+                        min=0.01,
+                        step=0.01,
+                        format="%.3f",
+                    ).classes("w-full")
+                    clearance_in = ui.number(
+                        label="Folga Axial (m)",
+                        value=hardware.clearance_m,
+                        min=0.0,
+                        step=0.005,
+                        format="%.3f",
+                    ).classes("w-full")
+                    mass_in = ui.number(
+                        label="Massa do Módulo (kg)",
+                        value=hardware.mass_kg,
+                        min=0.0,
+                        step=0.05,
+                        format="%.3f",
+                    ).classes("w-full")
+                    linked_pm_sel = ui.select(
+                        options=pm_options,
+                        value=linked_val,
+                        label="Vincular a Massa Pontual",
+                    ).classes("w-full")
+
+                def _apply_packaging() -> None:
+                    try:
+                        chosen_link = str(linked_pm_sel.value or "").strip()
+                        state.editor_state.set_air_brake_packaging(
+                            module_length_m=float(mod_len_in.value or 0.12),
+                            clearance_m=float(clearance_in.value or 0.0),
+                            mass_kg=float(mass_in.value or 0.0),
+                            linked_point_mass_id=chosen_link or None,
+                            clear_linked_point_mass=not bool(chosen_link),
+                            selected_rocket_id=state.catalog_state.selected_rocket_id,
+                            selected_motor_id=state.catalog_state.selected_motor_id,
+                        )
+                        state.run_state.invalidate()
+                        state.run_state.clear_error()
+                        ui.notify("Empacotamento de Air Brake atualizado.", type="positive")
+                    except (ValidationError, ValueError) as exc:
+                        ui.notify(f"Empacotamento inválido: {exc}", type="negative")
+
+                def _apply_recommended(kind: Literal["closest", "stabilizing"]) -> None:
+                    try:
+                        cand = state.editor_state.apply_recommended_air_brake_position(
+                            kind,
+                            selected_rocket_id=state.catalog_state.selected_rocket_id,
+                            selected_motor_id=state.catalog_state.selected_motor_id,
+                        )
+                        state.run_state.invalidate()
+                        state.run_state.clear_error()
+                        ui.notify(
+                            f"Posição aplicada: x_ab = {cand.axial_position_m:.3f} m "
+                            f"(Δ = {cand.offset_from_burnout_cg_m * 1000.0:+.1f} mm).",
+                            type="positive",
+                        )
+                    except (ValidationError, ValueError) as exc:
+                        ui.notify(str(exc), type="warning")
+
+                with ui.row().classes("w-full items-center gap-2 mt-2 flex-wrap"):
+                    ui.button(
+                        "Aplicar Empacotamento",
+                        icon="tune",
+                        on_click=_apply_packaging,
+                    ).props("outline color=primary size=sm")
+                    btn_closest = ui.button(
+                        "Aplicar Mais Perto do CG Seco",
+                        icon="my_location",
+                        on_click=lambda: _apply_recommended("closest"),
+                    ).props("unelevated color=primary size=sm")
+                    if rec_closest is None:
+                        btn_closest.disable()
+                    btn_stab = ui.button(
+                        "Aplicar Mais Perto Estabilizador (Atrás do CG)",
+                        icon="shield",
+                        on_click=lambda: _apply_recommended("stabilizing"),
+                    ).props("outline color=secondary size=sm")
+                    if rec_stab is None:
+                        btn_stab.disable()
+
+                # Real-time placement summary card
+                active_eval = cur_eval or rec_closest
+                with ui.card().classes(f"w-full p-3 mt-2 {CLS_CARD_MUTED}"):
+                    with ui.row().classes("w-full items-center justify-between flex-wrap gap-2"):
+                        ui.label(
+                            f"CG de burnout (sem propelente): {report.burnout_cg_m:.3f} m"
+                        ).classes(f"text-xs font-semibold {CLS_TEXT}")
+                        if active_eval is not None:
+                            status_txt = "Válida" if active_eval.is_valid else "Colisão"
+                            status_color = "positive" if active_eval.is_valid else "negative"
+                            ui.badge(status_txt, color=status_color)
+
+                    if active_eval is not None:
+                        cp_txt = (
+                            f"{report.cp_axial_m:.3f} m"
+                            if report.cp_axial_m is not None
+                            else "N/D"
+                        )
+                        sm_b_txt = (
+                            f"{active_eval.burnout_static_margin_cal:.2f} cal"
+                            if active_eval.burnout_static_margin_cal is not None
+                            else "N/D"
+                        )
+                        sm_l_txt = (
+                            f"{active_eval.loaded_static_margin_cal:.2f} cal"
+                            if active_eval.loaded_static_margin_cal is not None
+                            else "N/D"
+                        )
+                        delta_mm = active_eval.offset_from_burnout_cg_m * 1000.0
+                        ui.label(
+                            f"Posição atual: {active_eval.axial_position_m:.3f} m · "
+                            f"Δx até CG seco: {delta_mm:+.1f} mm "
+                            f"({active_eval.offset_from_burnout_cg_cal:+.2f} cal) · "
+                            f"CP (Barrowman): {cp_txt} · "
+                            f"Margem Estática: seco {sm_b_txt} / carregado {sm_l_txt}"
+                        ).classes(f"text-xs {CLS_TEXT_MUTED} mt-1")
+
+                # Free bays list
+                if report.free_bays:
+                    with ui.column().classes(f"w-full gap-1 mt-2 {CLS_SCROLL_LIST}"):
+                        ui.label(
+                            f"Baias livres encontradas ({len(report.free_bays)}):"
+                        ).classes(f"text-xs font-semibold {CLS_TEXT}")
+                        for bay in report.free_bays:
+                            ui.label(
+                                f"• {bay.bay_id}: [{bay.x_start_m:.3f}, {bay.x_end_m:.3f}] m "
+                                f"(L={bay.length_m * 1000.0:.0f} mm · centro útil "
+                                f"[{bay.usable_center_min_m:.3f}, {bay.usable_center_max_m:.3f}] m)"
+                            ).classes(f"text-xs {CLS_TEXT_MUTED}")
+                else:
+                    with ui.row().classes(
+                        f"w-full items-center gap-2 mt-2 p-2 rounded {CLS_BANNER_FAIL}"
+                    ):
+                        ui.icon("block")
+                        ui.label(
+                            "Nenhuma baia livre comporta o módulo com o comprimento e folga atuais."
+                        ).classes("text-xs font-medium")
+
+                if active_eval is not None and active_eval.warnings:
+                    banner_cls = CLS_BANNER_FAIL if not active_eval.is_valid else CLS_BANNER_WARN
+                    with ui.column().classes(f"w-full gap-1 mt-2 p-2 rounded {banner_cls}"):
+                        for warn in active_eval.warnings:
+                            ui.label(f"• {warn}").classes("text-xs font-medium")
+                elif active_eval is not None and active_eval.is_valid:
+                    with ui.row().classes(
+                        f"w-full items-center gap-2 mt-2 p-2 rounded {CLS_BANNER_OK}"
+                    ):
+                        ui.icon("check_circle")
+                        ui.label(
+                            "Estação livre de colisões e sem alertas aerodinâmicos ativos."
+                        ).classes("text-xs font-medium")
 
         # ------------------------------------------------------------------
         # 2. Control (Mission)

@@ -19,6 +19,10 @@ from hefesto.domain import (
     AirBrakeCsvTableDragSpec,
     AirBrakeDragModel,
     AirBrakeHardwareSpec,
+    AirBrakePlacementCandidate,
+    AirBrakePlacementReport,
+    AxialExclusionZone,
+    BarrowmanStabilityEstimate,
     BlueprintMarker,
     BlueprintPolygon,
     CalculationTrace,
@@ -32,6 +36,7 @@ from hefesto.domain import (
     FinSetSpec,
     FlightInstantSnapshot,
     FlightResult,
+    FreeAxialBay,
     GrainSpec,
     IsaAtmosphereSpec,
     LaunchConfig,
@@ -614,6 +619,91 @@ def test_calculation_trace_and_flight_snapshot_pickle_and_json_roundtrip() -> No
     snap_payload["extra_field"] = 42
     with pytest.raises(ValidationError):
         FlightInstantSnapshot.model_validate_json(json.dumps(snap_payload))
+
+
+def test_barrowman_and_air_brake_placement_dtos_roundtrip_and_legacy_compat() -> None:
+    # Legacy AirBrakeHardwareSpec JSON without Phase 6B optional fields must still validate.
+    legacy_hw_json = json.dumps(
+        {
+            "name": "LegacyAB",
+            "reference_area_m2": 0.012,
+            "override_rocket_drag": False,
+            "drag_model": {"kind": "constant", "cd": 1.28},
+            "actuator": {"max_rate_per_s": 2.0, "dead_time_s": 0.0, "clamp": True},
+        }
+    )
+    hw_legacy = AirBrakeHardwareSpec.model_validate_json(legacy_hw_json)
+    assert hw_legacy.axial_position_m is None
+    assert hw_legacy.module_length_m == 0.12
+    assert hw_legacy.clearance_m == 0.015
+    assert hw_legacy.mass_kg == 0.0
+    assert hw_legacy.linked_point_mass_id is None
+    assert pickle.loads(pickle.dumps(hw_legacy)) == hw_legacy
+
+    est = BarrowmanStabilityEstimate(
+        cp_axial_m=2.12,
+        cn_alpha_total=14.5,
+        cn_alpha_nose=2.0,
+        cn_alpha_fins=12.5,
+        cp_nose_m=0.20,
+        cp_fins_m=2.43,
+        cg_dry_m=1.45,
+        cg_loaded_m=1.62,
+        static_margin_dry_cal=4.24,
+        static_margin_loaded_cal=3.16,
+        reference_diameter_m=0.158,
+    )
+    assert pickle.loads(pickle.dumps(est)) == est
+    assert BarrowmanStabilityEstimate.model_validate_json(est.model_dump_json()) == est
+
+    zone = AxialExclusionZone(
+        zone_id="motor_casing",
+        label="Carcaça",
+        reason="motor_casing",
+        x_start_m=2.10,
+        x_end_m=2.78,
+        severity="hard",
+    )
+    bay = FreeAxialBay(
+        bay_id="bay:1",
+        x_start_m=1.50,
+        x_end_m=1.90,
+        length_m=0.40,
+        usable_center_min_m=1.575,
+        usable_center_max_m=1.825,
+    )
+    cand = AirBrakePlacementCandidate(
+        rank_kind="closest_to_burnout_cg",
+        bay_id="bay:1",
+        axial_position_m=1.60,
+        burnout_cg_before_m=1.55,
+        burnout_cg_after_m=1.552,
+        offset_from_burnout_cg_m=0.048,
+        offset_from_burnout_cg_cal=0.304,
+        distance_to_fin_leading_edge_m=0.97,
+        burnout_static_margin_cal=3.6,
+        loaded_static_margin_cal=2.9,
+        is_valid=True,
+        warnings=(),
+    )
+    report = AirBrakePlacementReport(
+        burnout_cg_m=1.55,
+        loaded_cg_m=1.68,
+        cp_axial_m=2.12,
+        fuselage_start_m=0.45,
+        fuselage_end_m=2.75,
+        module_length_m=0.12,
+        clearance_m=0.015,
+        effective_module_mass_kg=0.45,
+        exclusion_zones=(zone,),
+        free_bays=(bay,),
+        recommended_closest=cand,
+        recommended_stabilizing=cand.model_copy(update={"rank_kind": "closest_stabilizing"}),
+        current_evaluation=cand.model_copy(update={"rank_kind": "current_position"}),
+    )
+    assert pickle.loads(pickle.dumps(report)) == report
+    assert AirBrakePlacementReport.model_validate_json(report.model_dump_json()) == report
+
 
 
 

@@ -8,12 +8,14 @@ from hefesto.domain import (
     BlueprintMarker,
     BlueprintPolygon,
     FinComponent,
+    GeometryValidationError,
     MotorSpec,
     PointMassComponent,
     RocketBlueprintGeometry,
     RocketSpec,
     TubeComponent,
 )
+from hefesto.physics.aerodynamics import compute_barrowman_cp
 from hefesto.physics.geometry import (
     compute_grain_stack_length,
     compute_polygon_properties,
@@ -432,11 +434,14 @@ def build_rocket_blueprint_geometry(
         flush_span = 0.02 * rocket.radius_m
         blade_span = flush_span + max_blade_span * deploy_frac
         blade_half_thick = max(0.008, min(0.020, 0.14 * rocket.radius_m))
-        # Place air-brake station forward of the fin set on the main body tube.
-        ab_x = max(
-            blade_half_thick,
-            min(max_body_x - 0.12, max(nose_end_x + 0.12, fins.position_m - 0.25)),
-        )
+        # Use explicit axial_position_m when defined, else fallback forward of the fin set.
+        if ab.axial_position_m is not None:
+            ab_x = max(0.0, ab.axial_position_m)
+        else:
+            ab_x = max(
+                blade_half_thick,
+                min(max_body_x - 0.12, max(nose_end_x + 0.12, fins.position_m - 0.25)),
+            )
         ab_x0 = max(0.0, ab_x - blade_half_thick)
         ab_x1 = ab_x + blade_half_thick
         ab_summary = (
@@ -506,12 +511,19 @@ def build_rocket_blueprint_geometry(
             )
         )
 
-    if cp_axial_m is not None and math.isfinite(cp_axial_m):
+    resolved_cp_m = cp_axial_m
+    if resolved_cp_m is None:
+        try:
+            resolved_cp_m = compute_barrowman_cp(rocket, motor).cp_axial_m
+        except (ValueError, GeometryValidationError):
+            resolved_cp_m = None
+
+    if resolved_cp_m is not None and math.isfinite(resolved_cp_m):
         markers.append(
             BlueprintMarker(
                 kind="cp",
-                label=f"CP ({cp_axial_m:.3f} m)",
-                x_axial_m=cp_axial_m,
+                label=f"CP ({resolved_cp_m:.3f} m)",
+                x_axial_m=resolved_cp_m,
             )
         )
 

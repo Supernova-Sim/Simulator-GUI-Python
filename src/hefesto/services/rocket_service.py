@@ -9,7 +9,9 @@ from pathlib import Path
 
 from hefesto.adapters.aerodynamics import parse_rasaero_csv_file, parse_rasaero_csv_text
 from hefesto.domain import (
+    AirBrakePlacementReport,
     AssetCategory,
+    BarrowmanStabilityEstimate,
     CasingResizeResult,
     CasingScalingMode,
     DragCurveSpec,
@@ -32,8 +34,10 @@ from hefesto.physics import (
     GEOMETRY_TOLERANCE_M,
     ComponentMassProperties,
     StructureSummary,
+    analyze_air_brake_placement,
     build_rocket_blueprint_geometry,
     compute_analytical_drag_curves,
+    compute_barrowman_cp,
     compute_casing_shell_mass_kg,
     compute_minimum_casing_wall_thickness_m,
     derive_rocket_structure,
@@ -638,13 +642,39 @@ def build_working_rocket_blueprint(
     )
 
 
+def compute_working_rocket_stability(
+    rocket: RocketSpec,
+    motor: MotorSpec | None = None,
+) -> BarrowmanStabilityEstimate:
+    """Compute live subsonic Barrowman CP and dry/loaded static margins for the working rocket."""
+    return compute_barrowman_cp(rocket, motor=motor)
+
+
+def analyze_working_air_brake_placement(
+    rocket: RocketSpec,
+    motor: MotorSpec | None = None,
+    *,
+    candidate_position_m: float | None = None,
+    extra_exclusions: tuple[tuple[str, float, float], ...] = (),
+) -> AirBrakePlacementReport:
+    """Analyze burnout-CG air-brake axial placement, exclusion zones, and free bays."""
+    return analyze_air_brake_placement(
+        rocket,
+        motor=motor,
+        candidate_position_m=candidate_position_m,
+        extra_exclusions=extra_exclusions,
+    )
+
+
 __all__ = [
     "CASING_MATERIAL_DENSITY_PRESETS",
     "CASING_MATERIAL_LABELS",
+    "analyze_working_air_brake_placement",
     "auto_size_rocket_motor_casing",
     "build_rocket_spec",
     "build_working_rocket_blueprint",
     "calculate_rocket_dry_mass_kg",
+    "compute_working_rocket_stability",
     "estimate_motor_casing_fixed_hardware_mass_kg",
     "import_rasaero_drag_csv",
     "interpolate_drag_curve",

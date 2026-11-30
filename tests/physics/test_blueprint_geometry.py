@@ -149,7 +149,7 @@ def test_air_brake_shape_included_only_when_installed_and_no_motor_omits_loaded_
     assert not any(s.component_kind == "air_brake" for s in geom_plain.shapes)
     assert not any(s.component_kind == "motor_casing" for s in geom_plain.shapes)
     assert not any(s.component_kind == "propellant_grain" for s in geom_plain.shapes)
-    assert [m.kind for m in geom_plain.markers] == ["cg_dry"]
+    assert [m.kind for m in geom_plain.markers] == ["cg_dry", "cp"]
 
     rocket_with_ab = rocket_plain.model_copy(
         update={"air_brakes": AirBrakeHardwareSpec(name="TestAB", reference_area_m2=0.012)}
