@@ -1,0 +1,1 @@
+só ir no app.py e colocar pra rodar no terminale ir para o endereço

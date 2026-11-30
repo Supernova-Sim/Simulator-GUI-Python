@@ -254,3 +254,10 @@ def test_run_state_commit_rejects_mismatched_token_and_history_comparison_slots(
     assert history.toggle_comparison("run_c") == ("run_b", "run_c")
     history.clear_comparison()
     assert history.comparison_run_ids == ()
+
+
+def test_gui_initial_launch_config_defaults() -> None:
+    state = create_app_state(initialize=False)
+    assert state.launch_config.inclination_deg == pytest.approx(84.0)
+    assert state.launch_config.heading_deg == pytest.approx(270.0)
+    assert state.launch_config.rail_length_m == pytest.approx(6.48)

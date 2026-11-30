@@ -60,6 +60,15 @@ from hefesto.services import (
 BlueprintViewMode = Literal["cutaway", "external", "ghost_diff"]
 
 
+def default_gui_launch_config() -> LaunchConfig:
+    """Default launch ramp settings displayed when the GUI opens."""
+    return LaunchConfig(
+        inclination_deg=84.0,
+        heading_deg=270.0,
+        rail_length_m=6.48,
+    )
+
+
 @dataclass
 class RocketEditorState:
     """Editable in-memory rocket, launch, aerodynamics, casing, and motor override state."""
@@ -67,7 +76,7 @@ class RocketEditorState:
     repo_root: str | None = None
     working_rocket_spec: RocketSpec | None = None
     is_dirty: bool = False
-    launch_config: LaunchConfig = field(default_factory=LaunchConfig)
+    launch_config: LaunchConfig = field(default_factory=default_gui_launch_config)
     mass_mode: MassMode = "calculated"
     fin_geometry_mode: FinGeometryMode = "freeform"
     drag_factor: float = 1.0

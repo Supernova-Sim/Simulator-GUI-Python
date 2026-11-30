@@ -12,7 +12,7 @@ from frontend.components.metrics_cards import (
     DEFAULT_FLIGHT_METRIC_KEYS,
 )
 from frontend.state.catalog_state import CatalogState
-from frontend.state.editor_state import RocketEditorState
+from frontend.state.editor_state import RocketEditorState, default_gui_launch_config
 from frontend.state.history_state import MAX_COMPARISON_RUNS, HistoryState
 from frontend.state.run_state import SimulationRunState
 from frontend.state.topics import StateTopic, TopicBus
@@ -98,7 +98,9 @@ class AppState:
             repo_root=repo_root,
             working_rocket_spec=working_rocket_spec,
             is_dirty=has_unsaved_rocket_changes,
-            launch_config=launch_config if launch_config is not None else LaunchConfig(),
+            launch_config=(
+                launch_config if launch_config is not None else default_gui_launch_config()
+            ),
             mass_mode=mass_mode,
             fin_geometry_mode=fin_geometry_mode,
             drag_factor=drag_factor,
