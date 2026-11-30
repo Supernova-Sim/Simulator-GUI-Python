@@ -14,6 +14,7 @@ from hefesto.domain import (
     SafetyCriterion,
     SafetyLimits,
     SafetyReport,
+    TraceCollector,
 )
 from hefesto.physics.constants import PA_PER_MPA
 from hefesto.physics.flight_safety import (
@@ -234,6 +235,7 @@ def evaluate_safety_metrics(
     throat_radius_m: float | None,
     casing: MotorCasingSpec | None,
     limits: SafetyLimits | None = None,
+    trace: TraceCollector | None = None,
 ) -> SafetyReport:
     """Run all five fail-closed non-blocking checks and return a complete SafetyReport."""
     resolved_limits = DEFAULT_SAFETY_LIMITS if limits is None else limits
@@ -271,11 +273,62 @@ def evaluate_safety_metrics(
         check_peak_mass_flux(peak_mass_flux_kg_m2_s, limits=resolved_limits),
         check_port_to_throat_ratio(grains, throat_radius_m, limits=resolved_limits),
     )
-    return SafetyReport(
+    report = SafetyReport(
         limits=resolved_limits,
         checks=checks,
         hoop_stress_pa=hoop_stress_pa,
     )
+    if trace is not None:
+        _formulas: dict[SafetyCriterion, tuple[str, str, str | None]] = {
+            SafetyCriterion.CASE_SAFETY_FACTOR: (
+                "FS_case",
+                "FS = σ_y / (P0_max · r_i / t) ≥ FS_min",
+                "motor_casing",
+            ),
+            SafetyCriterion.PEAK_CHAMBER_PRESSURE: (
+                "P0_max",
+                "P0_max ≤ P0_limit",
+                "motor_casing",
+            ),
+            SafetyCriterion.PEAK_KN: (
+                "Kn_max",
+                "Kn_max = A_burn / A_throat ≤ Kn_limit",
+                "propellant_grain:0",
+            ),
+            SafetyCriterion.PEAK_MASS_FLUX: (
+                "G_max",
+                "G_max ≤ G_limit",
+                "propellant_grain:0",
+            ),
+            SafetyCriterion.PORT_TO_THROAT_RATIO: (
+                "A_p/A_t",
+                "A_p/A_t = (r_port,aft / r_throat)² ≥ min_ratio",
+                "propellant_grain:0",
+            ),
+        }
+        for chk in checks:
+            sym, formula, comp_id = _formulas[chk.criterion]
+            bound_str = (
+                f"≥ {chk.min_limit:.3g}"
+                if chk.min_limit is not None
+                else (f"≤ {chk.max_limit:.3g}" if chk.max_limit is not None else "n/a")
+            )
+            obs_str = f"{chk.value:.4g} {chk.unit}".strip() if chk.value is not None else "ausente"
+            trace.record_step(
+                step_id=f"safety.motor.{chk.criterion.value}",
+                label=chk.name,
+                symbol=sym,
+                formula=formula,
+                substituted=f"{obs_str} ({bound_str})",
+                value=chk.value,
+                unit=chk.unit,
+                status="ok" if chk.passed else "fail",
+                source_ref="physics/safety.py::evaluate_safety_metrics",
+                component_id=comp_id,
+                notes=chk.detail,
+                stage_id="safety_flutter",
+            )
+    return report
 
 
 def evaluate_motor_safety(
@@ -284,6 +337,7 @@ def evaluate_motor_safety(
     limits: SafetyLimits | None = None,
     *,
     motor: MotorSpec | None = None,
+    trace: TraceCollector | None = None,
 ) -> SafetyReport:
     """Evaluate all five safety criteria from BallisticsResult and MotorCasingSpec/MotorSpec."""
     resolved_casing = (
@@ -310,6 +364,7 @@ def evaluate_motor_safety(
         throat_radius_m=throat_radius_m,
         casing=resolved_casing,
         limits=limits,
+        trace=trace,
     )
 
 

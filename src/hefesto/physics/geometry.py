@@ -7,7 +7,13 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Literal
 
-from hefesto.domain import GeometryValidationError, GrainSpec, MotorSpec, NoseConeKind
+from hefesto.domain import (
+    GeometryValidationError,
+    GrainSpec,
+    MotorSpec,
+    NoseConeKind,
+    TraceCollector,
+)
 from hefesto.physics.constants import (
     DEFAULT_DERIVATIVE_STEP_M,
     GEOMETRY_TOLERANCE_M,
@@ -114,7 +120,11 @@ def validate_grain_casing_dimensions(
         )
 
 
-def validate_grain_casing_fit(motor: MotorSpec) -> None:
+def validate_grain_casing_fit(
+    motor: MotorSpec,
+    *,
+    trace: TraceCollector | None = None,
+) -> None:
     """Validate that a MotorSpec's propellant grains fit inside its motor casing."""
     validate_grain_casing_dimensions(
         grains=motor.grains,
@@ -123,11 +133,50 @@ def validate_grain_casing_fit(motor: MotorSpec) -> None:
         casing_inner_radius_m=motor.casing.inner_radius_m,
         internal_clearance_m=motor.casing.internal_clearance_m,
     )
+    if trace is not None:
+        stack_length_m = compute_grain_stack_length(motor.grains, motor.grain_separation_m)
+        available_length_m = motor.casing.length_m - motor.casing.internal_clearance_m
+        axial_margin_m = available_length_m - stack_length_m
+        max_outer_r_m = max(g.outer_radius_m for g in motor.grains)
+        radial_margin_m = motor.casing.inner_radius_m - max_outer_r_m
+        trace.record_step(
+            step_id="motor.grain_axial_fit",
+            label="Encaixe Axial dos Grãos",
+            symbol="ΔL_axial",
+            formula="ΔL_axial = (L_case - L_clearance) - L_stack",
+            substituted=(
+                f"({motor.casing.length_m:.4f} - {motor.casing.internal_clearance_m:.4f}) "
+                f"- {stack_length_m:.4f} = {axial_margin_m:.4f} m"
+            ),
+            value=axial_margin_m,
+            unit="m",
+            status="ok",
+            source_ref="physics/geometry.py::validate_grain_casing_fit",
+            component_id="motor_casing",
+            stage_id="motor_geometry",
+        )
+        trace.record_step(
+            step_id="motor.grain_radial_fit",
+            label="Folga Radial dos Grãos",
+            symbol="ΔR_radial",
+            formula="ΔR_radial = R_case,in - max(R_grain,out)",
+            substituted=(
+                f"{motor.casing.inner_radius_m:.5f} - {max_outer_r_m:.5f} = {radial_margin_m:.5f} m"
+            ),
+            value=radial_margin_m,
+            unit="m",
+            status="ok",
+            source_ref="physics/geometry.py::validate_grain_casing_fit",
+            component_id="motor_casing",
+            stage_id="motor_geometry",
+        )
 
 
 def derive_effective_grain_geometry(
     grains: Sequence[GrainSpec],
     grain_separation_m: float = 0.0,
+    *,
+    trace: TraceCollector | None = None,
 ) -> EffectiveGrainGeometry:
     """Collapse a multi-grain BATES stack into RocketPy's volume-equivalent grain geometry."""
     stack_length_m = compute_grain_stack_length(grains, grain_separation_m)
@@ -150,21 +199,86 @@ def derive_effective_grain_geometry(
         weighted_outer_radius += grain.outer_radius_m * grain.length_m
 
     grain_count = len(grains)
-    effective_height_m = total_propellant_length_m / grain_count
-    effective_outer_radius_m = weighted_outer_radius / total_propellant_length_m
-    inner_sq = max(
-        0.0,
-        effective_outer_radius_m**2 - total_volume_m3 / (math.pi * total_propellant_length_m),
+    # Preserve exact dimensions when uniform to avoid 1-ULP drift in RocketPy burn ODEs.
+    uniform_length = all(g.length_m == grains[0].length_m for g in grains)
+    uniform_outer = all(g.outer_radius_m == grains[0].outer_radius_m for g in grains)
+    uniform_inner = uniform_outer and all(
+        g.inner_radius_m == grains[0].inner_radius_m for g in grains
     )
-    return EffectiveGrainGeometry(
+    effective_height_m = (
+        grains[0].length_m if uniform_length else total_propellant_length_m / grain_count
+    )
+    effective_outer_radius_m = (
+        grains[0].outer_radius_m
+        if uniform_outer
+        else weighted_outer_radius / total_propellant_length_m
+    )
+    if uniform_inner:
+        effective_inner_radius_m = grains[0].inner_radius_m
+    else:
+        inner_sq = max(
+            0.0,
+            effective_outer_radius_m**2 - total_volume_m3 / (math.pi * total_propellant_length_m),
+        )
+        effective_inner_radius_m = math.sqrt(inner_sq)
+    effective = EffectiveGrainGeometry(
         grain_count=grain_count,
         total_propellant_length_m=total_propellant_length_m,
         stack_length_m=stack_length_m,
         total_volume_m3=total_volume_m3,
         effective_height_m=effective_height_m,
         effective_outer_radius_m=effective_outer_radius_m,
-        effective_inner_radius_m=math.sqrt(inner_sq),
+        effective_inner_radius_m=effective_inner_radius_m,
     )
+    if trace is not None:
+        trace.record_step(
+            step_id="motor.propellant_volume",
+            label="Volume Total de Propelente",
+            symbol="V_prop",
+            formula="V_prop = Σ π (R_o² - R_i²) L_k",
+            substituted=(
+                f"{grain_count} grãos, L_stack={stack_length_m:.4f} m → "
+                f"V_prop = {total_volume_m3:.6f} m³"
+            ),
+            value=total_volume_m3,
+            unit="m³",
+            status="ok",
+            source_ref="physics/geometry.py::derive_effective_grain_geometry",
+            component_id="propellant_grain:0",
+            stage_id="motor_geometry",
+        )
+        trace.record_step(
+            step_id="motor.effective_grain_height",
+            label="Altura Efetiva do Grão",
+            symbol="h_eff",
+            formula="h_eff = L_prop / N_grains",
+            substituted=(
+                f"{total_propellant_length_m:.4f} / {grain_count} = {effective_height_m:.4f} m"
+            ),
+            value=effective_height_m,
+            unit="m",
+            status="ok",
+            source_ref="physics/geometry.py::derive_effective_grain_geometry",
+            component_id="propellant_grain:0",
+            stage_id="motor_geometry",
+        )
+        trace.record_step(
+            step_id="motor.effective_grain_inner_radius",
+            label="Raio Interno Efetivo do Grão",
+            symbol="r_in,eff",
+            formula="r_in,eff = √(R_o,eff² - V_prop / (π · L_prop))",
+            substituted=(
+                f"R_o,eff={effective_outer_radius_m:.5f} m → "
+                f"r_in,eff={effective_inner_radius_m:.5f} m"
+            ),
+            value=effective_inner_radius_m,
+            unit="m",
+            status="ok",
+            source_ref="physics/geometry.py::derive_effective_grain_geometry",
+            component_id="propellant_grain:0",
+            stage_id="motor_geometry",
+        )
+    return effective
 
 
 def hollow_cylinder_volume_m3(

@@ -5,26 +5,29 @@ from __future__ import annotations
 import base64
 import math
 import tempfile
+import threading
 import warnings
 from pathlib import Path
 from typing import Any
 
 from rocketpy import Environment, Flight, Rocket
 
-from hefesto.adapters.aerodynamics import DragModelProtocol
 from hefesto.adapters.rocketpy.environment_builder import build_environment
 from hefesto.adapters.rocketpy.rocket_builder import build_rocket
 from hefesto.domain import (
-    FinGeometryMode,
+    AirBrakeControllerProtocol,
+    AirBrakeTelemetrySample,
     FlightResult,
     LaunchConfig,
-    MassMode,
     MissionSpec,
     OutputSelection,
     ParachuteDeployTelemetry,
+    PreparedRocketBuild,
 )
 
 _STANDARD_GRAVITY_M_S2 = 9.80665
+# RocketPy 1.13.0 _RocketPlots.draw() mutates global pyplot state; serialize backend switches.
+_MPL_DRAW_LOCK = threading.Lock()
 
 
 def _extract_series(source_obj: Any, *, label: str) -> tuple[tuple[float, float], ...]:
@@ -73,24 +76,6 @@ def _extract_cg_and_cp_series(
                 raise ValueError(f"Non-finite point in cp_series at [{idx}]: {(t_val, cp_val)!r}")
             cp_series.append((t_val, cp_val))
     return tuple(cg_series), tuple(cp_series)
-
-
-def _extract_drag_curve_input(
-    rocket_obj: Any,
-    attr_name: str,
-    *,
-    label: str,
-) -> tuple[tuple[float, float], ...]:
-    curve_obj = getattr(rocket_obj, attr_name, None)
-    if curve_obj is None:
-        return ()
-    get_source = getattr(curve_obj, "get_source", None)
-    if callable(get_source):
-        raw_source = get_source()
-        if callable(raw_source):
-            return ()
-        return _extract_series(raw_source, label=label)
-    return _extract_series(curve_obj, label=label)
 
 
 def _optional_finite_float(value: Any) -> float | None:
@@ -150,10 +135,35 @@ def _extract_parachute_events(
     return tuple(extracted)
 
 
+def _extract_air_brake_samples(flight: Flight) -> tuple[AirBrakeTelemetrySample, ...]:
+    """Extract typed AirBrakeTelemetrySample records from RocketPy controller observed_variables."""
+    if not getattr(flight.rocket, "air_brakes", None):
+        return ()
+    getter = getattr(flight, "get_controller_observed_variables", None)
+    if not callable(getter):
+        return ()
+    raw = getter()
+    if not raw:
+        return ()
+
+    candidates: list[object] = []
+    if isinstance(raw, list) and raw and isinstance(raw[0], list):
+        for group in raw:
+            if isinstance(group, list):
+                candidates.extend(group)
+    elif isinstance(raw, list):
+        candidates.extend(raw)
+
+    return tuple(item for item in candidates if isinstance(item, AirBrakeTelemetrySample))
+
+
 def extract_flight_result(
     flight: Flight,
     *,
     selection: OutputSelection | None = None,
+    power_off_drag_curve: tuple[tuple[float, float], ...] = (),
+    power_on_drag_curve: tuple[tuple[float, float], ...] = (),
+    air_brake_samples_out: list[AirBrakeTelemetrySample] | None = None,
 ) -> FlightResult:
     """Extract pure domain FlightResult metrics and selected series without leaking Flight/MPL."""
     resolved = OutputSelection.none() if selection is None else selection
@@ -183,21 +193,27 @@ def extract_flight_result(
             resolved.static_margin, flight.stability_margin, label="static_margin_series"
         )
         drag_series = _extract_if(resolved.drag, flight.aerodynamic_drag, label="drag_series")
-        power_off_drag_curve = (
-            _extract_drag_curve_input(
-                flight.rocket, "_power_off_drag_input", label="power_off_drag_curve"
-            )
-            if resolved.drag
-            else ()
-        )
-        power_on_drag_curve = (
-            _extract_drag_curve_input(
-                flight.rocket, "_power_on_drag_input", label="power_on_drag_curve"
-            )
-            if resolved.drag
-            else ()
-        )
+        selected_power_off_drag_curve = tuple(power_off_drag_curve) if resolved.drag else ()
+        selected_power_on_drag_curve = tuple(power_on_drag_curve) if resolved.drag else ()
         thrust_series = _extract_if(resolved.thrust, flight.net_thrust, label="thrust_series")
+
+    air_brake_samples = (
+        _extract_air_brake_samples(flight)
+        if (resolved.air_brakes or air_brake_samples_out is not None)
+        else ()
+    )
+    if air_brake_samples_out is not None:
+        air_brake_samples_out.extend(air_brake_samples)
+    if resolved.air_brakes and air_brake_samples:
+        air_brake_time_s = tuple(sample.time_s for sample in air_brake_samples)
+        air_brake_commanded = tuple(sample.commanded_deployment for sample in air_brake_samples)
+        air_brake_actual = tuple(sample.actual_deployment for sample in air_brake_samples)
+        air_brake_cd = tuple(sample.cd for sample in air_brake_samples)
+    else:
+        air_brake_time_s = ()
+        air_brake_commanded = ()
+        air_brake_actual = ()
+        air_brake_cd = ()
 
     impact_state = getattr(flight, "impact_state", None)
     has_impact = impact_state is not None and len(impact_state) > 1
@@ -241,6 +257,15 @@ def extract_flight_result(
 
         out_of_rail_static_margin_calibers = _optional_finite_float(
             getattr(flight, "out_of_rail_stability_margin", None)
+        )
+        dry_center_of_mass_m = _optional_finite_float(
+            getattr(flight.rocket, "center_of_dry_mass_position", None)
+        )
+        loaded_static_margin_calibers = _safe_call_float(flight.rocket, "static_margin", 0.0)
+        dry_static_margin_calibers = (
+            _safe_call_float(flight.rocket, "static_margin", burn_out_time_s)
+            if burn_out_time_s is not None
+            else None
         )
 
         max_speed_time_s = _optional_finite_float(getattr(flight, "max_speed_time", None))
@@ -292,6 +317,9 @@ def extract_flight_result(
         rail_exit_velocity_ms=float(flight.out_of_rail_velocity),
         min_static_margin_calibers=min_static_margin,
         max_static_margin_calibers=max_static_margin,
+        dry_center_of_mass_m=dry_center_of_mass_m,
+        dry_static_margin_calibers=dry_static_margin_calibers,
+        loaded_static_margin_calibers=loaded_static_margin_calibers,
         total_impulse_ns=float(flight.rocket.motor.total_impulse),
         dry_mass_kg=float(flight.rocket.mass),
         landing_velocity_ms=landing_velocity_ms,
@@ -318,9 +346,13 @@ def extract_flight_result(
         cp_series=cp_series,
         static_margin_series=static_margin_series,
         drag_series=drag_series,
-        power_off_drag_curve=power_off_drag_curve,
-        power_on_drag_curve=power_on_drag_curve,
+        power_off_drag_curve=selected_power_off_drag_curve,
+        power_on_drag_curve=selected_power_on_drag_curve,
         thrust_series=thrust_series,
+        air_brake_time_s=air_brake_time_s,
+        air_brake_commanded_deployment=air_brake_commanded,
+        air_brake_actual_deployment=air_brake_actual,
+        air_brake_cd=air_brake_cd,
     )
 
 
@@ -332,33 +364,34 @@ def _render_rocket_draw_png_b64(rocket: Rocket) -> str | None:
     import matplotlib
     import matplotlib.pyplot as plt
 
-    previous_backend = matplotlib.get_backend()
-    figures_before = set(plt.get_fignums())
-    switched_backend = previous_backend.lower() != "agg"
-    try:
-        if switched_backend:
-            plt.switch_backend("Agg")
-        with tempfile.TemporaryDirectory() as tmpdir:
-            out_path = Path(tmpdir) / "rocket_draw.png"
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore", RuntimeWarning)
-                draw_fn(filename=str(out_path))
-            if not out_path.exists():
-                return None
-            return base64.b64encode(out_path.read_bytes()).decode("ascii")
-    finally:
-        # RocketPy saves via plt.savefig + plt.close(); only reap figures this call created.
-        for figure_number in set(plt.get_fignums()) - figures_before:
-            plt.close(figure_number)
-        if switched_backend:
-            try:
-                plt.switch_backend(previous_backend)
-            except Exception as exc:
-                warnings.warn(
-                    f"Falha ao restaurar o backend matplotlib {previous_backend!r}: {exc}",
-                    RuntimeWarning,
-                    stacklevel=2,
-                )
+    with _MPL_DRAW_LOCK:
+        previous_backend = matplotlib.get_backend()
+        figures_before = set(plt.get_fignums())
+        switched_backend = previous_backend.lower() != "agg"
+        try:
+            if switched_backend:
+                plt.switch_backend("Agg")
+            with tempfile.TemporaryDirectory() as tmpdir:
+                out_path = Path(tmpdir) / "rocket_draw.png"
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore", RuntimeWarning)
+                    draw_fn(filename=str(out_path))
+                if not out_path.exists():
+                    return None
+                return base64.b64encode(out_path.read_bytes()).decode("ascii")
+        finally:
+            # RocketPy saves via plt.savefig + plt.close(); only reap figures this call created.
+            for figure_number in set(plt.get_fignums()) - figures_before:
+                plt.close(figure_number)
+            if switched_backend:
+                try:
+                    plt.switch_backend(previous_backend)
+                except Exception as exc:
+                    warnings.warn(
+                        f"Falha ao restaurar o backend matplotlib {previous_backend!r}: {exc}",
+                        RuntimeWarning,
+                        stacklevel=2,
+                    )
 
 
 def execute_flight(
@@ -367,6 +400,10 @@ def execute_flight(
     launch: LaunchConfig,
     *,
     output_selection: OutputSelection | None = None,
+    power_off_drag_curve: tuple[tuple[float, float], ...] = (),
+    power_on_drag_curve: tuple[tuple[float, float], ...] = (),
+    time_overshoot: bool = True,
+    air_brake_samples_out: list[AirBrakeTelemetrySample] | None = None,
 ) -> FlightResult:
     """Execute a 6-DOF RocketPy Flight and return pure FlightResult without leaking Flight."""
     with warnings.catch_warnings():
@@ -381,9 +418,16 @@ def execute_flight(
             terminate_on_apogee=launch.terminate_on_apogee,
             rtol=launch.rtol,
             ode_solver=launch.ode_solver,
+            time_overshoot=time_overshoot,
             verbose=False,
         )
-    result = extract_flight_result(flight, selection=output_selection)
+    result = extract_flight_result(
+        flight,
+        selection=output_selection,
+        power_off_drag_curve=power_off_drag_curve,
+        power_on_drag_curve=power_on_drag_curve,
+        air_brake_samples_out=air_brake_samples_out,
+    )
     try:
         draw_b64 = _render_rocket_draw_png_b64(rocket)
     except Exception as exc:
@@ -402,32 +446,37 @@ def run_flight(
     mission: MissionSpec,
     atmosphere_path: Path | str | None = None,
     *,
+    prepared_rocket: PreparedRocketBuild,
     output_selection: OutputSelection | None = None,
-    drag_model: DragModelProtocol | None = None,
-    drag_factor: float = 1.0,
-    thrust_factor: float = 1.0,
-    dry_mass_kg: float | None = None,
-    mass_mode: MassMode | None = None,
-    fin_geometry_mode: FinGeometryMode = "freeform",
+    air_brake_controller: AirBrakeControllerProtocol | None = None,
+    air_brake_samples_out: list[AirBrakeTelemetrySample] | None = None,
 ) -> FlightResult:
-    """Build Environment, SolidMotor, and Rocket from MissionSpec and execute 6-DOF flight."""
+    """Build Environment and Rocket from a PreparedRocketBuild DTO and execute 6-DOF flight."""
     environment = build_environment(
         mission.environment, atmosphere_path, isa=mission.atmosphere
     )
-    rocket = build_rocket(
-        mission.rocket,
-        drag_model=drag_model,
-        drag_factor=drag_factor,
-        thrust_factor=thrust_factor,
-        dry_mass_kg=dry_mass_kg,
-        mass_mode=mass_mode,
-        fin_geometry_mode=fin_geometry_mode,
+    rocket = (
+        build_rocket(prepared_rocket)
+        if air_brake_controller is None
+        else build_rocket(prepared_rocket, air_brake_controller=air_brake_controller)
+    )
+    time_overshoot = (
+        prepared_rocket.air_brakes_control.time_overshoot
+        if (
+            prepared_rocket.air_brakes_control is not None
+            and prepared_rocket.air_brakes_control.enabled
+        )
+        else True
     )
     return execute_flight(
         rocket,
         environment,
         mission.launch,
         output_selection=output_selection,
+        power_off_drag_curve=prepared_rocket.power_off_drag_curve,
+        power_on_drag_curve=prepared_rocket.power_on_drag_curve,
+        time_overshoot=time_overshoot,
+        air_brake_samples_out=air_brake_samples_out,
     )
 
 

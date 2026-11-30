@@ -92,7 +92,12 @@ def _load_or_parse_ork(
         )
     if cached_json is not None:
         try:
-            return OrkParsedDesign.model_validate_json(cached_json), True, ()
+            parsed_cached = OrkParsedDesign.model_validate_json(cached_json)
+            try:
+                store.prune_obsolete_openrocket_cache(_PARSER_CACHE_VERSION)
+            except OSError:
+                pass
+            return parsed_cached, True, ()
         except ValidationError:
             pass
 
@@ -103,6 +108,7 @@ def _load_or_parse_ork(
             parsed.model_dump_json(indent=2) + "\n",
             parser_version=_PARSER_CACHE_VERSION,
         )
+        store.prune_obsolete_openrocket_cache(_PARSER_CACHE_VERSION)
     except OSError as exc:
         warnings.append(
             OrkImportWarning(

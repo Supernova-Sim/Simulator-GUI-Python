@@ -458,7 +458,7 @@ def test_all_three_pages_render_headless_and_support_snapshot_crud(tmp_path: Pat
         plotly_els = [el for el in sim_client.elements.values() if isinstance(el, ui.plotly)]
         assert len(selects) >= 8
         assert len(numbers) >= 7
-        assert len(checkboxes) == 12
+        assert len(checkboxes) == 13
         assert len(plotly_els) == 5
     sim_client.delete()
 
@@ -731,6 +731,9 @@ def test_execution_audit_panel_and_assets_database_subtabs_render(tmp_path: Path
         ]
         assert any("nozzle.throat" in text for text in labels)
         assert any("UI Audit Mass" in text for text in labels)
+        assert any("CG sem Combustível:" in text for text in labels)
+        assert any("Estabilidade sem Combustível:" in text for text in labels)
+        assert any("Estabilidade com Motor:" in text for text in labels)
     audit_client.delete()
 
     assets_db_page = page("/smoke-assets-db")

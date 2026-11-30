@@ -7,7 +7,11 @@ import io
 import math
 from pathlib import Path
 
-from hefesto.domain import DragCurveSpec
+from hefesto.domain import (
+    AirBrakeCsvTableDragSpec,
+    DragCurveSpec,
+    validate_air_brake_drag_table,
+)
 
 
 def _parse_finite_non_negative(token: str, *, label: str, source_name: str, lineno: int) -> float:
@@ -164,8 +168,119 @@ def load_drag_curve(path: Path, *, asset_name: str | None = None) -> DragCurveSp
     return DragCurveSpec(points=tuple(points), asset_name=asset_name)
 
 
+_AIR_BRAKE_HEADER_ALIASES: dict[str, str] = {
+    "deployment_level": "deployment_level",
+    "deployment": "deployment_level",
+    "mach": "mach",
+    "cd": "cd",
+}
+
+
+def _row_looks_like_text_header_3(cells: list[str]) -> bool:
+    for cell in cells:
+        try:
+            float(cell)
+        except ValueError:
+            return True
+    return False
+
+
+def _detect_air_brake_delimiter(text: str) -> str:
+    """Select ';' when the first non-empty, non-comment line uses ';' without ','."""
+    for raw_line in text.splitlines():
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if ";" in stripped and "," not in stripped:
+            return ";"
+        return ","
+    return ","
+
+
+def parse_air_brake_drag_csv_text(
+    text: str,
+    *,
+    source_name: str = "<air_brake_csv>",
+) -> list[tuple[float, float, float]]:
+    """Parse 3-column air-brake CSV text into validated (deployment_level, mach, cd) rows."""
+    rows: list[tuple[float, float, float]] = []
+    col_order: tuple[int, int, int] = (0, 1, 2)
+    saw_data_or_header = False
+
+    delimiter = _detect_air_brake_delimiter(text)
+    reader = csv.reader(io.StringIO(text, newline=""), delimiter=delimiter)
+    for lineno, raw_row in enumerate(reader, start=1):
+        cells = [cell.strip() for cell in raw_row]
+        if not cells or all(cell == "" for cell in cells):
+            continue
+        if cells[0].startswith("#"):
+            continue
+        if len(cells) != 3 or any(cell == "" for cell in cells):
+            raise ValueError(
+                f"{source_name}:{lineno}: expected 3 non-empty CSV columns "
+                f"(deployment_level, mach, cd), got {raw_row!r}"
+            )
+
+        if not saw_data_or_header:
+            saw_data_or_header = True
+            if _row_looks_like_text_header_3(cells):
+                normalized = [_AIR_BRAKE_HEADER_ALIASES.get(c.lower()) for c in cells]
+                if set(normalized) != {"deployment_level", "mach", "cd"}:
+                    raise ValueError(
+                        f"{source_name}:{lineno}: invalid air-brake CSV header {cells!r}; "
+                        "expected columns deployment_level, mach, cd"
+                    )
+                col_order = (
+                    normalized.index("deployment_level"),
+                    normalized.index("mach"),
+                    normalized.index("cd"),
+                )
+                continue
+
+        deploy = _parse_finite_non_negative(
+            cells[col_order[0]],
+            label="deployment_level",
+            source_name=source_name,
+            lineno=lineno,
+        )
+        if deploy > 1.0:
+            raise ValueError(
+                f"{source_name}:{lineno}: deployment_level must be in [0, 1], got {deploy!r}"
+            )
+        mach = _parse_finite_non_negative(
+            cells[col_order[1]], label="mach", source_name=source_name, lineno=lineno
+        )
+        cd = _parse_finite_non_negative(
+            cells[col_order[2]], label="cd", source_name=source_name, lineno=lineno
+        )
+        rows.append((deploy, mach, cd))
+
+    validated = validate_air_brake_drag_table(tuple(rows))
+    return sorted(validated, key=lambda item: (item[0], item[1]))
+
+
+def parse_air_brake_drag_csv_file(path: Path) -> list[tuple[float, float, float]]:
+    """Read and parse a 3-column air-brake drag CSV file into validated 3-tuples."""
+    if not path.is_file():
+        raise FileNotFoundError(f"Air brake drag CSV file not found: {path}")
+    return parse_air_brake_drag_csv_text(path.read_text(encoding="utf-8"), source_name=path.name)
+
+
+def load_air_brake_drag_table(
+    path: Path,
+    *,
+    asset_name: str | None = None,
+) -> AirBrakeCsvTableDragSpec:
+    """Parse a 3-column air-brake drag CSV file into an AirBrakeCsvTableDragSpec."""
+    points = parse_air_brake_drag_csv_file(path)
+    return AirBrakeCsvTableDragSpec(points=tuple(points), asset_name=asset_name)
+
+
 __all__ = [
+    "load_air_brake_drag_table",
     "load_drag_curve",
+    "parse_air_brake_drag_csv_file",
+    "parse_air_brake_drag_csv_text",
     "parse_csv_curve",
     "parse_csv_text",
     "parse_eng_file",

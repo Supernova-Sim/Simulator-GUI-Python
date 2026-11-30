@@ -433,3 +433,37 @@ def test_ork_cache_read_and_write_oserror_is_best_effort(
     assert len(cache_warnings) == 2
     assert any("ilegível" in message for message in cache_warnings)
     assert any("somente leitura" in message for message in cache_warnings)
+
+
+def test_ork_cache_ignores_and_prunes_obsolete_parser_versions(tmp_path: Path) -> None:
+    import hashlib
+
+    from hefesto.services.openrocket_service import _PARSER_CACHE_VERSION
+
+    repo = _setup_isolated_repo(tmp_path)
+    raw = _make_ork_bytes(SIMPLE_ORK_XML)
+    sha256 = hashlib.sha256(raw).hexdigest()
+    cache_dir = repo / "data" / "cache" / "openrocket"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    for stale_version in ("v2", "v3", "v4"):
+        (cache_dir / f"{sha256}_{stale_version}.json").write_text("{}", encoding="utf-8")
+
+    first = preview_ork_import(
+        raw,
+        base_motor_id="medusa_knsb_a",
+        power_off_drag_asset="power_off.csv",
+        power_on_drag_asset="power_on.csv",
+        repo_root=repo,
+    )
+    assert first.from_cache is False
+    remaining = sorted(path.name for path in cache_dir.glob("*.json"))
+    assert remaining == [f"{sha256}_{_PARSER_CACHE_VERSION}.json"]
+
+    second = preview_ork_import(
+        raw,
+        base_motor_id="medusa_knsb_a",
+        power_off_drag_asset="power_off.csv",
+        power_on_drag_asset="power_on.csv",
+        repo_root=repo,
+    )
+    assert second.from_cache is True

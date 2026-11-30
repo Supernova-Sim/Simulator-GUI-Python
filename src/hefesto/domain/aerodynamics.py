@@ -296,7 +296,26 @@ class DragCurveTable(BaseModel):
         )
 
 
+class BarrowmanStabilityEstimate(BaseModel):
+    """Analytical subsonic Barrowman CP and static stability margin estimate (nose_to_tail)."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", allow_inf_nan=False)
+
+    cp_axial_m: float
+    cn_alpha_total: float = Field(gt=0.0)
+    cn_alpha_nose: float = Field(ge=0.0)
+    cn_alpha_fins: float = Field(ge=0.0)
+    cp_nose_m: float
+    cp_fins_m: float
+    cg_dry_m: float
+    cg_loaded_m: float | None = None
+    static_margin_dry_cal: float
+    static_margin_loaded_cal: float | None = None
+    reference_diameter_m: float = Field(gt=0.0)
+
+
 __all__ = [
+    "BarrowmanStabilityEstimate",
     "SURFACE_ROUGHNESS_M",
     "DragCurveSpec",
     "DragCurveTable",

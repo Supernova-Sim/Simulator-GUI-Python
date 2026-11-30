@@ -12,6 +12,7 @@ from pydantic import ValidationError
 from frontend.components import (
     BALLISTICS_METRIC_CATALOG,
     parse_override_value,
+    render_air_brakes_panel,
     render_alerts_banner,
     render_ballistics_metrics_cards,
     render_execution_audit_panel,
@@ -24,11 +25,21 @@ from frontend.components import (
     render_simulation_metrics_summary,
     render_telemetry_tabs,
 )
-from frontend.state import AppState
+from frontend.state import AppState, StateTopic
+from frontend.state.run_state import classify_run_error
+from frontend.theme import (
+    CLS_BANNER_INFO,
+    CLS_BANNER_WARN,
+    CLS_CARD,
+    CLS_CARD_MUTED,
+    CLS_EXPANSION,
+    CLS_TEXT,
+    CLS_TEXT_MUTED,
+)
 from hefesto.domain import (
     BallisticsResult,
     FinGeometryMode,
-    GeometryValidationError,
+    FlightSafetyStatus,
     MassMode,
     OutputSelection,
     SafetyReport,
@@ -73,6 +84,7 @@ _OUTPUT_FIELD_LABELS: tuple[tuple[str, str], ...] = (
     ("static_margin", "Margem Estática (cal)"),
     ("drag", "Arrasto (N)"),
     ("thrust", "Empuxo (N)"),
+    ("air_brakes", "Air Brakes (abertura e Cd)"),
 )
 
 
@@ -96,6 +108,8 @@ def build_simulation_error_state(
                     (),
                 )
             return ("validation", f"Asset obrigatório ausente: {orig_msg}", ())
+        if orig_type == "MotorBallisticsError":
+            return ("ballistics", orig_msg, ())
         if orig_type == "SimulationServiceError":
             stage = (
                 "ballistics"
@@ -107,84 +121,66 @@ def build_simulation_error_state(
             return ("validation", orig_msg, ())
         return ("simulation", f"{orig_type}: {orig_msg}", ())
 
-    if isinstance(exc, GeometryValidationError):
-        return ("geometry", str(exc), ())
-
-    if isinstance(exc, SimulationServiceError):
-        return (exc.stage, exc.message, exc.alerts)
-
-    if isinstance(exc, FileNotFoundError):
-        text = str(exc)
-        lowered = text.lower()
-        if "atmosphere" in lowered or ".nc" in lowered:
-            return (
-                "flight",
-                f"Arquivo atmosférico NetCDF (.nc) ausente — simulação bloqueada "
-                f"(sem fallback ISA): {text}",
-                (),
-            )
-        return ("validation", f"Asset obrigatório ausente: {text}", ())
-
-    return ("validation", str(exc), ())
+    return classify_run_error(exc)
 
 
 async def execute_simulation_async(state: AppState) -> SimulationResult | None:
     """Compose SimulationConfig and execute run_deterministic via nicegui.run.cpu_bound."""
-    state.is_running = True
-    state.clear_error()
-    state.status_message = "Executando simulação 6-DOF em processo isolado..."
-    state.notify()
+    token = state.run_state.begin_run(
+        status_message="Executando simulação 6-DOF em processo isolado..."
+    )
+    state.notify(StateTopic.SIMULATION)
 
     try:
         target_config = state.compose_config()
         signature = state.simulation_signature()
-        result = await run.cpu_bound(run_deterministic, target_config, state.repo_root)
-        if state.simulation_signature() != signature:
-            state.status_message = (
-                "Configuração alterada durante a simulação; resultado antigo descartado."
-            )
+        result = await run.cpu_bound(
+            run_deterministic,
+            target_config,
+            state.repo_root,
+            capture_trace=state.run_state.capture_trace_enabled,
+        )
+        committed = state.run_state.commit_simulation_result(
+            result,
+            config=target_config,
+            expected_signature=signature,
+            current_signature=state.simulation_signature(),
+            token=token,
+        )
+        if not committed:
             ui.notify(
                 "A configuração mudou durante a execução: o resultado foi descartado. "
                 "Execute novamente.",
                 type="warning",
             )
             return None
-        state.simulation_config = target_config
-        state.apply_simulation_result(result)
+        state.notify(StateTopic.SIMULATION)
         if state.auto_save_runs:
             state.save_current_run()
         return result
-    except (
-        GeometryValidationError,
-        SimulationServiceError,
-        FileNotFoundError,
-        ValidationError,
-        ValueError,
-        run.SubprocessException,
-    ) as exc:
+    except Exception as exc:
         stage, message, alerts = build_simulation_error_state(exc)
-        state.last_error_stage = stage
-        state.last_error = message
-        state.last_alerts = alerts
-        state.status_message = f"Erro ({stage}): {message}"
+        state.run_state.set_error(message, stage=stage, alerts=alerts)
         return None
     finally:
-        state.is_running = False
-        state.notify()
+        state.run_state.finish_run()
+        state.notify(StateTopic.SIMULATION)
 
 
 async def execute_motor_check_async(
     state: AppState,
 ) -> tuple[BallisticsResult, SafetyReport] | None:
     """Execute OpenMotor ballistics and 5-criteria safety check via nicegui.run.cpu_bound."""
-    state.is_running = True
-    state.clear_error()
-    state.status_message = "Executando balística interna do motor..."
-    state.notify()
+    token = state.run_state.begin_run(
+        status_message="Executando balística interna do motor..."
+    )
+    state.notify(StateTopic.SIMULATION)
 
     rocket = state.ensure_working_rocket()
     motor_id = rocket.motor.name or state.selected_motor_id or DEFAULT_MOTOR_ID
-    check_signature = (motor_id, state.motor_overrides, state.selected_limits_id, rocket)
+    check_signature = state.run_state.motor_check_signature(
+        motor_id, state.catalog_state, state.editor_state
+    )
     try:
         ballistics, safety = await run.cpu_bound(
             run_ballistics_check,
@@ -194,44 +190,29 @@ async def execute_motor_check_async(
             casing=rocket.motor.casing,
             repo_root=state.repo_root,
         )
-        if (
-            motor_id,
-            state.motor_overrides,
-            state.selected_limits_id,
-            state.working_rocket_spec,
-        ) != check_signature:
-            state.status_message = (
-                "Configuração alterada durante o motor check; resultado antigo descartado."
-            )
+        committed = state.run_state.commit_motor_check_result(
+            ballistics,
+            safety,
+            expected_signature=check_signature,
+            current_signature=state.run_state.motor_check_signature(
+                motor_id, state.catalog_state, state.editor_state
+            ),
+            token=token,
+        )
+        if not committed:
             ui.notify(
                 "A configuração mudou durante o motor check: o resultado foi descartado.",
                 type="warning",
             )
             return None
-        state.ballistics_preview = ballistics
-        state.safety_preview = safety
-        state.status_message = (
-            f"Balística concluída para '{ballistics.motor_name}': "
-            f"empuxo máx. {ballistics.max_thrust_n:.1f} N"
-        )
         return ballistics, safety
-    except (
-        GeometryValidationError,
-        SimulationServiceError,
-        FileNotFoundError,
-        ValidationError,
-        ValueError,
-        run.SubprocessException,
-    ) as exc:
+    except Exception as exc:
         stage, message, alerts = build_simulation_error_state(exc)
-        state.last_error_stage = stage
-        state.last_error = message
-        state.last_alerts = alerts
-        state.status_message = f"Erro ({stage}): {message}"
+        state.run_state.set_error(message, stage=stage, alerts=alerts)
         return None
     finally:
-        state.is_running = False
-        state.notify()
+        state.run_state.finish_run()
+        state.notify(StateTopic.SIMULATION)
 
 
 def _attach_client_cleanup(unsubscribe: Callable[[], None]) -> None:
@@ -289,21 +270,60 @@ def render_simulation_page(state: AppState) -> ui.column:
             )
 
         if state.safety_preview is not None and not state.safety_preview.all_passed:
-            with ui.card().classes("w-full p-3 border-l-4 border-amber-500 bg-amber-50"):
+            with ui.card().classes(f"w-full p-3 border-l-4 shadow-none {CLS_BANNER_WARN}"):
                 with ui.row().classes("items-center gap-2"):
-                    ui.icon("warning_amber").classes("text-amber-700")
+                    ui.icon("warning_amber")
                     ui.label(
                         "Aviso Não-Bloqueante de Segurança: um ou mais critérios do motor "
                         "falharam (fail-closed). A simulação 6-DOF não foi bloqueada."
-                    ).classes("text-sm font-medium text-amber-900")
+                    ).classes("text-sm font-medium")
 
-        render_safety_panel(state.safety_preview)
         flight_safety_report = (
-            evaluate_simulation_flight_safety(state.current_result)
-            if state.current_result is not None
-            else None
+            state.last_flight_safety
+            if state.last_flight_safety is not None
+            else (
+                evaluate_simulation_flight_safety(state.current_result)
+                if state.current_result is not None
+                else None
+            )
         )
-        render_flight_safety_panel(flight_safety_report)
+
+        # Compact safety status bar always visible above KPIs and result tabs.
+        motor_status_label = (
+            "Motor: PASS"
+            if state.safety_preview is not None and state.safety_preview.all_passed
+            else "Motor: FAIL"
+            if state.safety_preview is not None
+            else "Motor: Aguardando"
+        )
+        motor_status_color = (
+            "positive"
+            if state.safety_preview is not None and state.safety_preview.all_passed
+            else "negative"
+            if state.safety_preview is not None
+            else "grey"
+        )
+        if flight_safety_report is None:
+            flight_status_label, flight_status_color = "Voo: N/A", "grey"
+        elif flight_safety_report.overall_status == FlightSafetyStatus.PASS:
+            flight_status_label, flight_status_color = "Voo: PASS", "positive"
+        elif flight_safety_report.overall_status == FlightSafetyStatus.WARN:
+            flight_status_label, flight_status_color = "Voo: WARN", "warning"
+        elif flight_safety_report.overall_status == FlightSafetyStatus.FAIL:
+            flight_status_label, flight_status_color = "Voo: FAIL", "negative"
+        else:
+            flight_status_label, flight_status_color = "Voo: N/A", "grey"
+
+        with ui.row().classes(
+            "w-full items-center justify-between flex-wrap gap-2 px-3 py-2 rounded "
+            f"{CLS_CARD_MUTED}"
+        ):
+            ui.label("Status de Segurança").classes(
+                f"text-xs font-semibold uppercase {CLS_TEXT_MUTED}"
+            )
+            with ui.row().classes("items-center gap-2 flex-wrap"):
+                ui.badge(motor_status_label, color=motor_status_color)
+                ui.badge(flight_status_label, color=flight_status_color)
 
         def _on_flight_metrics_change(keys: tuple[str, ...]) -> None:
             state.selected_flight_metrics = keys
@@ -331,10 +351,10 @@ def render_simulation_page(state: AppState) -> ui.column:
                 on_ballistics_keys_change=_on_ballistics_metrics_change,
             )
         elif state.ballistics_preview is not None:
-            with ui.card().classes("w-full p-4 shadow-sm"):
+            with ui.card().classes(f"w-full p-4 shadow-sm {CLS_CARD}"):
                 with ui.row().classes("w-full items-center justify-between flex-wrap gap-2 mb-2"):
                     ui.label("Prévia de Balística Interna (.ric)").classes(
-                        "text-sm font-semibold text-slate-700"
+                        f"text-sm font-semibold {CLS_TEXT}"
                     )
                     render_metric_selector(
                         label="Escolher métricas do Motor",
@@ -350,15 +370,24 @@ def render_simulation_page(state: AppState) -> ui.column:
         else:
             render_flight_metrics_cards(None)
 
-        render_telemetry_tabs(state.current_result, ballistics=state.ballistics_preview)
+        with ui.card().classes(f"w-full p-3 shadow-sm {CLS_CARD}"):
+            with ui.tabs().classes("w-full") as result_tabs:
+                tab_telemetry = ui.tab("Gráficos & Telemetria", icon="show_chart")
+                tab_safety = ui.tab("Segurança Motor & Voo", icon="verified_user")
+                tab_audit = ui.tab("Auditoria de Execução", icon="fact_check")
 
-        if state.current_result is not None:
-            with ui.expansion(
-                "Auditoria da Execução (Preset Salvo vs. Snapshot Executado)",
-                icon="fact_check",
-                value=True,
-            ).classes("w-full border border-slate-200 rounded bg-white"):
-                with ui.column().classes("w-full p-2"):
+            with ui.tab_panels(result_tabs, value=tab_telemetry).classes(
+                "w-full bg-transparent"
+            ):
+                with ui.tab_panel(tab_telemetry).classes("w-full p-0 pt-2"):
+                    render_telemetry_tabs(
+                        state.current_result, ballistics=state.ballistics_preview
+                    )
+                with ui.tab_panel(tab_safety).classes("w-full p-0 pt-2"):
+                    with ui.column().classes("w-full gap-3"):
+                        render_safety_panel(state.safety_preview)
+                        render_flight_safety_panel(flight_safety_report)
+                with ui.tab_panel(tab_audit).classes("w-full p-0 pt-2"):
                     render_execution_audit_panel(state.current_audit_report)
 
     @ui.refreshable
@@ -394,45 +423,58 @@ def render_simulation_page(state: AppState) -> ui.column:
 
         motor_import_dialog = render_motor_import_dialog(state, on_imported=_on_motor_imported)
 
-        if state.working_rocket_spec is not None:
-            with ui.card().classes("w-full p-3 border-l-4 border-sky-500 bg-sky-50"):
-                with ui.row().classes("w-full items-center justify-between flex-wrap gap-2"):
-                    with ui.row().classes("items-center gap-2"):
-                        ui.icon("tune").classes("text-sky-700")
-                        label_text = (
-                            f"Foguete customizado ativo na sessão: {state.working_rocket_spec.name}"
-                            + (
-                                " (alterações não salvas)"
-                                if state.has_unsaved_rocket_changes
-                                else ""
+        @ui.refreshable
+        def render_custom_rocket_banner() -> None:
+            if state.working_rocket_spec is not None:
+                with ui.card().classes(f"w-full p-3 border-l-4 shadow-none {CLS_BANNER_INFO}"):
+                    with ui.row().classes("w-full items-center justify-between flex-wrap gap-2"):
+                        with ui.row().classes("items-center gap-2"):
+                            ui.icon("tune")
+                            label_text = (
+                                f"Foguete customizado ativo na sessão: "
+                                f"{state.working_rocket_spec.name}"
+                                + (
+                                    " (alterações não salvas)"
+                                    if state.has_unsaved_rocket_changes
+                                    else ""
+                                )
                             )
-                        )
-                        ui.label(label_text).classes("text-sm font-medium text-sky-900")
-                    with ui.row().classes("items-center gap-2"):
-                        ui.button(
-                            "Abrir Configuração",
-                            icon="settings",
-                            on_click=lambda: ui.navigate.to("/config"),
-                        ).props("flat dense color=primary")
-                        ui.button(
-                            "Restaurar Preset",
-                            icon="restart_alt",
-                            on_click=lambda: (
-                                state.reset_working_rocket(),
-                                ui.notify("Foguete restaurado para o preset.", type="info"),
-                            ),
-                        ).props("flat dense color=grey")
+                            ui.label(label_text).classes("text-sm font-medium")
+                        with ui.row().classes("items-center gap-2"):
+                            ui.button(
+                                "Abrir Configuração",
+                                icon="settings",
+                                on_click=lambda: ui.navigate.to("/config"),
+                            ).props("flat dense color=primary")
+                            ui.button(
+                                "Restaurar Preset",
+                                icon="restart_alt",
+                                on_click=lambda: (
+                                    state.reset_working_rocket(),
+                                    ui.notify("Foguete restaurado para o preset.", type="info"),
+                                ),
+                            ).props("flat dense color=grey")
 
-        with ui.card().classes("w-full p-4 shadow-sm"):
+        split_grid = ui.element("div").classes(
+            "w-full grid grid-cols-1 lg:grid-cols-12 gap-4 items-start"
+        )
+        with split_grid:
+            left_col = ui.column().classes("w-full lg:col-span-4 lg:sticky lg:top-4 gap-3")
+            right_col = ui.column().classes("w-full lg:col-span-8 gap-3")
+
+        with left_col:
+            render_custom_rocket_banner()
+
+        with left_col, ui.card().classes(f"w-full p-4 shadow-sm {CLS_CARD}"):
             with ui.row().classes("w-full items-center justify-between flex-wrap gap-2 mb-2"):
                 ui.label("Configuração da Missão e Física 6-DOF").classes(
-                    "text-lg font-semibold text-slate-800"
+                    f"text-base font-semibold {CLS_TEXT}"
                 )
                 status_label = ui.label(state.status_message).classes(
-                    "text-xs font-medium text-slate-600"
+                    f"text-xs font-medium {CLS_TEXT_MUTED}"
                 )
 
-            with ui.grid(columns=5).classes("w-full gap-3 grid-cols-1 md:grid-cols-5"):
+            with ui.grid(columns=2).classes("w-full gap-2.5 grid-cols-1 sm:grid-cols-2"):
                 mission_select = ui.select(
                     options=mission_options,
                     value=state.selected_mission_id or "",
@@ -453,18 +495,18 @@ def render_simulation_page(state: AppState) -> ui.column:
                     options=limits_options,
                     value=state.selected_limits_id,
                     label="Limites de Segurança",
-                ).classes("w-full")
+                ).classes("w-full sm:col-span-2")
                 mutable_controls.extend(
                     (mission_select, rocket_select, site_select, limits_select)
                 )
 
-            with ui.row().classes("w-full items-center gap-3 flex-wrap"):
+            with ui.column().classes("w-full gap-1 mt-1"):
                 mission_rocket_switch = ui.switch(
                     "Ao selecionar missão, carregar também o foguete dela",
                     value=False,
                 ).classes("text-xs")
                 mission_atmosphere_label = ui.label(state.atmosphere_summary()).classes(
-                    "text-xs font-medium text-sky-900"
+                    f"text-xs font-medium {CLS_TEXT_MUTED}"
                 )
 
             def _refresh_mission_label() -> None:
@@ -559,9 +601,7 @@ def render_simulation_page(state: AppState) -> ui.column:
 
             ui.separator().classes("my-3")
 
-            with ui.grid(columns=4).classes(
-                "w-full gap-3 grid-cols-1 sm:grid-cols-2 lg:grid-cols-4"
-            ):
+            with ui.grid(columns=2).classes("w-full gap-2.5 grid-cols-1 sm:grid-cols-2"):
                 launch_inputs["inclination"] = ui.number(
                     label="Inclinação da Rampa (°)",
                     value=state.launch_config.inclination_deg,
@@ -570,7 +610,9 @@ def render_simulation_page(state: AppState) -> ui.column:
                     step=0.5,
                 ).classes("w-full")
                 launch_inputs["inclination"].on_value_change(
-                    lambda e: _update_launch(
+                    lambda e: None
+                    if syncing_controls[0]
+                    else _update_launch(
                         state,
                         inclination_deg=e.value,
                         control=launch_inputs["inclination"],
@@ -584,7 +626,9 @@ def render_simulation_page(state: AppState) -> ui.column:
                     step=5.0,
                 ).classes("w-full")
                 launch_inputs["heading"].on_value_change(
-                    lambda e: _update_launch(
+                    lambda e: None
+                    if syncing_controls[0]
+                    else _update_launch(
                         state, heading_deg=e.value, control=launch_inputs["heading"]
                     )
                 )
@@ -595,7 +639,9 @@ def render_simulation_page(state: AppState) -> ui.column:
                     step=0.5,
                 ).classes("w-full")
                 launch_inputs["rail_length"].on_value_change(
-                    lambda e: _update_launch(
+                    lambda e: None
+                    if syncing_controls[0]
+                    else _update_launch(
                         state, rail_length_m=e.value, control=launch_inputs["rail_length"]
                     )
                 )
@@ -606,20 +652,24 @@ def render_simulation_page(state: AppState) -> ui.column:
                     step=30.0,
                 ).classes("w-full")
                 launch_inputs["max_time"].on_value_change(
-                    lambda e: _update_launch(
+                    lambda e: None
+                    if syncing_controls[0]
+                    else _update_launch(
                         state, max_time_s=e.value, control=launch_inputs["max_time"]
                     )
                 )
                 mutable_controls.extend(launch_inputs.values())
 
             def _set_dry_mass_override(raw_value: float | int | None) -> None:
+                if syncing_controls[0]:
+                    return
                 state.dry_mass_override_kg = (
                     float(raw_value) if raw_value is not None else None
                 )
                 state.invalidate_simulation_results(clear_ballistics=True)
 
-            with ui.grid(columns=5).classes(
-                "w-full gap-3 grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 mt-2 items-center"
+            with ui.grid(columns=2).classes(
+                "w-full gap-2.5 grid-cols-1 sm:grid-cols-2 mt-2 items-center"
             ):
                 mass_override_input = ui.number(
                     label="Massa Seca Medida (kg)",
@@ -632,11 +682,13 @@ def render_simulation_page(state: AppState) -> ui.column:
                 mutable_controls.append(mass_override_input)
 
                 def _on_mass_mode_change(val: object) -> None:
+                    if syncing_controls[0]:
+                        return
                     mode: MassMode = "measured" if val == "measured" else "calculated"
                     state.mass_mode = mode
                     mass_override_input.set_visibility(mode == "measured")
                     state.invalidate_simulation_results(clear_ballistics=True)
-                    state.notify()
+                    state.notify(StateTopic.EDITOR, StateTopic.SIMULATION)
 
                 mass_mode_select = ui.select(
                     options=_MASS_MODE_OPTIONS,
@@ -646,10 +698,12 @@ def render_simulation_page(state: AppState) -> ui.column:
                 ).classes("w-full")
 
                 def _on_fin_mode_change(val: object) -> None:
+                    if syncing_controls[0]:
+                        return
                     mode: FinGeometryMode = "trapezoidal" if val == "trapezoidal" else "freeform"
                     state.fin_geometry_mode = mode
                     state.invalidate_simulation_results(clear_ballistics=True)
-                    state.notify()
+                    state.notify(StateTopic.EDITOR, StateTopic.SIMULATION)
 
                 fin_mode_select = ui.select(
                     options=_FIN_MODE_OPTIONS,
@@ -664,7 +718,9 @@ def render_simulation_page(state: AppState) -> ui.column:
                     step=0.05,
                 ).classes("w-full")
                 drag_factor_input.on_value_change(
-                    lambda e: _set_positive_factor(
+                    lambda e: None
+                    if syncing_controls[0]
+                    else _set_positive_factor(
                         state, "drag_factor", e.value, control=drag_factor_input
                     )
                 )
@@ -675,7 +731,9 @@ def render_simulation_page(state: AppState) -> ui.column:
                     step=0.05,
                 ).classes("w-full")
                 thrust_factor_input.on_value_change(
-                    lambda e: _set_positive_factor(
+                    lambda e: None
+                    if syncing_controls[0]
+                    else _set_positive_factor(
                         state, "thrust_factor", e.value, control=thrust_factor_input
                     )
                 )
@@ -689,28 +747,39 @@ def render_simulation_page(state: AppState) -> ui.column:
                 )
 
             with ui.row().classes("w-full items-center gap-6 mt-2 flex-wrap"):
-                ui.select(
+                ode_solver_select = ui.select(
                     options=list(_ODE_SOLVER_OPTIONS),
                     value=state.launch_config.ode_solver,
                     label="Integrador ODE",
-                    on_change=lambda e: _update_launch(state, ode_solver=str(e.value)),
+                    on_change=lambda e: None
+                    if syncing_controls[0]
+                    else _update_launch(state, ode_solver=str(e.value)),
                 ).classes("w-40")
-                ui.switch(
+                terminate_apogee_switch = ui.switch(
                     "Encerrar no Apogeu (terminate_on_apogee)",
                     value=state.launch_config.terminate_on_apogee,
-                    on_change=lambda e: _update_launch(
+                    on_change=lambda e: None
+                    if syncing_controls[0]
+                    else _update_launch(
                         state, terminate_on_apogee=bool(e.value)
                     ),
                 )
 
             with ui.expansion("Overrides de Motor (.ric) — MotorOverride", icon="tune").classes(
-                "w-full mt-2 border border-slate-200 rounded"
+                f"w-full mt-2 {CLS_EXPANSION}"
             ):
                 with ui.column().classes("w-full gap-2 p-2"):
                     render_motor_overrides_editor(state)
 
+            with ui.expansion(
+                "Air Brakes — Hardware e Controle",
+                icon="compress",
+            ).classes(f"w-full mt-2 {CLS_EXPANSION}"):
+                with ui.column().classes("w-full gap-2 p-2"):
+                    render_air_brakes_panel(state)
+
             with ui.expansion("Seleção de Curvas (OutputSelection)", icon="checklist").classes(
-                "w-full mt-2 border border-slate-200 rounded"
+                f"w-full mt-2 {CLS_EXPANSION}"
             ):
                 with ui.column().classes("w-full gap-2 p-2"):
                     with ui.row().classes("gap-2"):
@@ -730,11 +799,11 @@ def render_simulation_page(state: AppState) -> ui.column:
                         )
                     render_output_toggles()
 
-            with ui.row().classes("w-full items-center gap-3 mt-4 flex-wrap"):
+            with ui.row().classes("w-full items-center gap-2 mt-4 flex-wrap"):
                 run_sim_btn = ui.button(
                     "Executar Simulação 6-DOF",
                     icon="play_arrow",
-                ).props("color=primary")
+                ).props("color=primary").classes("flex-1")
                 check_motor_btn = ui.button(
                     "Verificar Motor (.ric)",
                     icon="local_fire_department",
@@ -751,7 +820,8 @@ def render_simulation_page(state: AppState) -> ui.column:
                 spinner = ui.spinner(size="sm").classes("text-primary")
                 spinner.set_visibility(state.is_running)
 
-        render_results_section()
+        with right_col:
+            render_results_section()
 
     def _sync_buttons() -> None:
         status_label.text = state.status_message
@@ -772,9 +842,35 @@ def render_simulation_page(state: AppState) -> ui.column:
         else:
             save_snapshot_btn.disable()
 
+    def _sync_scalar_controls() -> None:
+        if syncing_controls[0]:
+            return
+        syncing_controls[0] = True
+        try:
+            _sync_launch_controls()
+            if drag_factor_input.value != state.drag_factor:
+                drag_factor_input.value = state.drag_factor
+            if thrust_factor_input.value != state.thrust_factor:
+                thrust_factor_input.value = state.thrust_factor
+            if mass_mode_select.value != state.mass_mode:
+                mass_mode_select.value = state.mass_mode
+            mass_override_input.set_visibility(state.mass_mode == "measured")
+            if mass_override_input.value != state.dry_mass_override_kg:
+                mass_override_input.value = state.dry_mass_override_kg
+            if fin_mode_select.value != state.fin_geometry_mode:
+                fin_mode_select.value = state.fin_geometry_mode
+            if ode_solver_select.value != state.launch_config.ode_solver:
+                ode_solver_select.value = state.launch_config.ode_solver
+            if terminate_apogee_switch.value != state.launch_config.terminate_on_apogee:
+                terminate_apogee_switch.value = state.launch_config.terminate_on_apogee
+        finally:
+            syncing_controls[0] = False
+
     def _sync_controls() -> None:
         _sync_buttons()
+        _sync_scalar_controls()
         _refresh_mission_label()
+        render_custom_rocket_banner.refresh()
         render_results_section.refresh()
 
     async def _on_run_simulation() -> None:
@@ -809,7 +905,11 @@ def render_simulation_page(state: AppState) -> ui.column:
     save_snapshot_btn.on_click(_on_save_snapshot)
     _sync_buttons()
 
-    unsub = state.subscribe(_sync_controls)
+    unsub = state.subscribe(
+        _sync_controls,
+        topics={StateTopic.SIMULATION, StateTopic.CATALOG, StateTopic.EDITOR},
+        is_alive=lambda: not root.is_deleted,
+    )
     _attach_client_cleanup(unsub)
     return root
 
@@ -907,7 +1007,7 @@ def _update_launch(
             control.value = getattr(previous_config, rollback_field)
         return
     state.invalidate_simulation_results(clear_ballistics=True)
-    state.notify()
+    state.notify(StateTopic.EDITOR, StateTopic.SIMULATION)
 
 
 def _set_positive_factor(
@@ -931,7 +1031,7 @@ def _set_positive_factor(
         return
     setattr(state, attr_name, numeric)
     state.invalidate_simulation_results(clear_ballistics=True)
-    state.notify()
+    state.notify(StateTopic.EDITOR, StateTopic.SIMULATION)
 
 
 __all__ = [

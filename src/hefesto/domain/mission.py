@@ -22,6 +22,7 @@ from hefesto.domain.aerodynamics import (
     RailButtonsSpec,
     SurfaceFinish,
 )
+from hefesto.domain.air_brakes import AirBrakeControlSpec, AirBrakeHardwareSpec
 from hefesto.domain.components import RocketComponent
 from hefesto.domain.environment import EnvironmentSpec
 from hefesto.domain.motor import (
@@ -179,6 +180,7 @@ class RocketPreset(BaseModel):
     drag_source: DragSource = "legacy_csv"
     surface_finish: SurfaceFinish = SurfaceFinish.REGULAR
     drag_table: DragCurveTable | None = None
+    air_brakes: AirBrakeHardwareSpec | None = None
 
     @field_validator("name", "motor_preset_name")
     @classmethod
@@ -249,6 +251,7 @@ class MissionPreset(BaseModel):
     launch: LaunchConfig = Field(default_factory=LaunchConfig)
     safety_limits: SafetyLimits = Field(default_factory=SafetyLimits)
     atmosphere: IsaAtmosphereSpec | None = None
+    air_brakes_control: AirBrakeControlSpec | None = None
 
     @field_validator("name", "rocket_preset_name", "environment_preset_name")
     @classmethod
@@ -268,6 +271,7 @@ class MissionSpec(BaseModel):
     launch: LaunchConfig = Field(default_factory=LaunchConfig)
     safety_limits: SafetyLimits = Field(default_factory=SafetyLimits)
     atmosphere: IsaAtmosphereSpec | None = None
+    air_brakes_control: AirBrakeControlSpec | None = None
 
     @field_validator("name")
     @classmethod
@@ -299,6 +303,7 @@ class OutputSelection(BaseModel):
     static_margin: bool = False
     drag: bool = False
     thrust: bool = False
+    air_brakes: bool = False
 
     @classmethod
     def all(cls) -> OutputSelection:
@@ -316,6 +321,7 @@ class OutputSelection(BaseModel):
             static_margin=True,
             drag=True,
             thrust=True,
+            air_brakes=True,
         )
 
     @classmethod

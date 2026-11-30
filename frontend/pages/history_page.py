@@ -9,11 +9,21 @@ from nicegui import context, ui
 from frontend.components import (
     render_alerts_banner,
     render_execution_audit_panel,
+    render_run_comparison_panel,
     render_safety_panel,
     render_simulation_metrics_summary,
 )
-from frontend.state import AppState
+from frontend.state import AppState, StateTopic
+from frontend.theme import (
+    CLS_BANNER_FAIL,
+    CLS_CARD,
+    CLS_CARD_MUTED,
+    CLS_EXPANSION,
+    CLS_TEXT,
+    CLS_TEXT_MUTED,
+)
 from hefesto.domain import RunSummary
+from hefesto.services import load_run_snapshot
 
 
 def _attach_client_cleanup(unsubscribe: Callable[[], None]) -> None:
@@ -39,22 +49,22 @@ def render_history_page(state: AppState) -> ui.column:
 
     @ui.refreshable
     def render_current_action_card() -> None:
-        with ui.card().classes("w-full p-4 shadow-sm"):
+        with ui.card().classes(f"w-full p-4 shadow-sm {CLS_CARD}"):
             with ui.row().classes("w-full items-center justify-between flex-wrap gap-3"):
                 with ui.column().classes("gap-1"):
                     ui.label("Snapshots Sob Demanda (data/runs/)").classes(
-                        "text-lg font-semibold text-slate-800"
+                        f"text-lg font-semibold {CLS_TEXT}"
                     )
                     if state.current_result is None:
                         ui.label(
                             "Nenhuma simulação ativa em memória para salvar."
-                        ).classes("text-xs text-slate-500")
+                        ).classes(f"text-xs {CLS_TEXT_MUTED}")
                     else:
                         res = state.current_result
                         ui.label(
                             f"Execução ativa: {res.run_id} · {res.mission_name} "
                             f"({res.flight.apogee_agl_m:.1f} m AGL)"
-                        ).classes("text-xs text-slate-700")
+                        ).classes(f"text-xs {CLS_TEXT}")
 
                 with ui.row().classes("items-center gap-2"):
                     save_btn = ui.button(
@@ -81,34 +91,34 @@ def render_history_page(state: AppState) -> ui.column:
 
         summaries = state.run_summaries
         if not summaries:
-            with ui.card().classes("w-full p-4 bg-slate-50 border border-slate-200 shadow-none"):
+            with ui.card().classes(f"w-full p-4 shadow-none {CLS_CARD_MUTED}"):
                 ui.label(
                     "Nenhum snapshot salvo em data/runs/. Execute uma simulação e clique em "
                     "'Salvar Snapshot Atual' quando desejar persistir."
-                ).classes("text-sm text-slate-600")
+                ).classes(f"text-sm {CLS_TEXT_MUTED}")
             return
 
         with ui.column().classes("w-full gap-2"):
             for summary in summaries:
                 badge_label, badge_color = _safety_badge(summary)
-                with ui.card().classes("w-full p-3 shadow-sm border border-slate-200"):
+                with ui.card().classes(f"w-full p-3 shadow-sm {CLS_CARD}"):
                     with ui.row().classes("w-full items-center justify-between flex-wrap gap-2"):
                         with ui.column().classes("gap-0.5"):
                             with ui.row().classes("items-center gap-2 flex-wrap"):
                                 ui.label(summary.run_id).classes(
-                                    "text-sm font-mono font-bold text-slate-800"
+                                    f"text-sm font-mono font-bold {CLS_TEXT}"
                                 )
                                 ui.badge(badge_label, color=badge_color)
                             ui.label(
                                 f"{summary.mission_name} · motor {summary.motor_name} · "
                                 f"{summary.created_at_utc:%Y-%m-%d %H:%M:%S} UTC"
-                            ).classes("text-xs text-slate-600")
+                            ).classes(f"text-xs {CLS_TEXT_MUTED}")
                             ui.label(
                                 f"Apogeu: {summary.apogee_agl_m:,.1f} m AGL · "
                                 f"Mach máx.: {summary.max_mach:.3f} · "
                                 f"Margem estática mín.: "
                                 f"{summary.min_static_margin_calibers:.2f} cal"
-                            ).classes("text-xs text-slate-700")
+                            ).classes(f"text-xs {CLS_TEXT}")
 
                         with ui.row().classes("items-center gap-2"):
                             def _load(run_id: str = summary.run_id) -> None:
@@ -134,6 +144,22 @@ def render_history_page(state: AppState) -> ui.column:
                                 elif state.last_error:
                                     ui.notify(state.last_error, type="negative")
 
+                            def _toggle_compare(run_id: str = summary.run_id) -> None:
+                                try:
+                                    state.history_state.toggle_comparison(run_id)
+                                    state.notify(StateTopic.HISTORY)
+                                except ValueError as exc:
+                                    ui.notify(str(exc), type="warning")
+
+                            is_compared = summary.run_id in state.history_state.comparison_run_ids
+                            ui.button(
+                                "Comparando" if is_compared else "Comparar",
+                                icon="compare_arrows",
+                                on_click=_toggle_compare,
+                            ).props(
+                                f"{'color=secondary' if is_compared else 'outline color=secondary'}"
+                                " size=sm"
+                            )
                             ui.button("Carregar", icon="download", on_click=_load).props(
                                 "outline color=primary size=sm"
                             )
@@ -147,20 +173,59 @@ def render_history_page(state: AppState) -> ui.column:
                             )
 
     @ui.refreshable
+    def render_comparison_section() -> None:
+        comp_ids = state.history_state.comparison_run_ids
+        if not comp_ids:
+            return
+        with ui.card().classes(f"w-full p-4 shadow-sm {CLS_CARD} border-indigo-200"):
+            with ui.row().classes("w-full items-center justify-between flex-wrap gap-2 mb-2"):
+                ui.label("Comparação de Execuções (Com vs. Sem Air Brake)").classes(
+                    f"text-base font-semibold {CLS_TEXT}"
+                )
+                ui.button(
+                    "Limpar Comparação",
+                    icon="clear_all",
+                    on_click=lambda: (
+                        state.history_state.clear_comparison(),
+                        state.notify(StateTopic.HISTORY),
+                    ),
+                ).props("flat dense color=grey size=sm")
+
+            with ui.row().classes("items-center gap-2 flex-wrap mb-2"):
+                for idx, rid in enumerate(comp_ids, start=1):
+                    ui.badge(f"Run {idx}: {rid}", color="secondary")
+
+            if len(comp_ids) < 2:
+                ui.label(
+                    "Selecione mais 1 execução na lista acima para sobrepor Altitude AGL, "
+                    "Velocidade Vertical e tabela de deltas."
+                ).classes(f"text-xs {CLS_TEXT_MUTED}")
+                return
+
+            try:
+                run_a = load_run_snapshot(comp_ids[0], repo_root=state.repo_root)
+                run_b = load_run_snapshot(comp_ids[1], repo_root=state.repo_root)
+                render_run_comparison_panel(run_a, run_b)
+            except Exception as exc:
+                ui.label(f"Falha ao carregar runs para comparação: {exc}").classes(
+                    f"text-xs p-2 rounded {CLS_BANNER_FAIL}"
+                )
+
+    @ui.refreshable
     def render_preview() -> None:
         if state.current_result is None:
             return
-        with ui.card().classes("w-full p-4 shadow-sm"):
+        with ui.card().classes(f"w-full p-4 shadow-sm {CLS_CARD}"):
             ui.label("Prévia do Snapshot Selecionado").classes(
-                "text-base font-semibold text-slate-800 mb-2"
+                f"text-base font-semibold {CLS_TEXT} mb-2"
             )
             render_simulation_metrics_summary(state.current_result)
             render_safety_panel(state.safety_preview)
             with ui.expansion(
                 "Auditoria da Execução (Motor, Overrides e Foguete Executados)",
                 icon="fact_check",
-                value=True,
-            ).classes("w-full mt-3 border border-slate-200 rounded"):
+                value=False,
+            ).classes(f"w-full mt-3 {CLS_EXPANSION}"):
                 with ui.column().classes("w-full p-2"):
                     render_execution_audit_panel(state.current_audit_report)
 
@@ -176,15 +241,21 @@ def render_history_page(state: AppState) -> ui.column:
 
     with root:
         render_current_action_card()
+        render_comparison_section()
         render_snapshots_list()
         render_preview()
 
     def _sync_history() -> None:
         render_current_action_card.refresh()
+        render_comparison_section.refresh()
         render_snapshots_list.refresh()
         render_preview.refresh()
 
-    unsub = state.subscribe(_sync_history)
+    unsub = state.subscribe(
+        _sync_history,
+        topics={StateTopic.HISTORY, StateTopic.SIMULATION},
+        is_alive=lambda: not root.is_deleted,
+    )
     _attach_client_cleanup(unsub)
     return root
 

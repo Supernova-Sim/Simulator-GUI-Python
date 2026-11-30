@@ -6,6 +6,15 @@ from dataclasses import dataclass
 
 from nicegui import ui
 
+from frontend.theme import (
+    CLS_BANNER_FAIL,
+    CLS_BANNER_OK,
+    CLS_BANNER_WARN,
+    CLS_CARD,
+    CLS_CARD_MUTED,
+    CLS_TEXT,
+    CLS_TEXT_MUTED,
+)
 from hefesto.domain import (
     FlightSafetyCheck,
     FlightSafetyReport,
@@ -13,10 +22,10 @@ from hefesto.domain import (
 )
 
 _STATUS_BADGE_MAP: dict[FlightSafetyStatus, tuple[str, str, str]] = {
-    FlightSafetyStatus.PASS: ("APROVADO", "positive", "bg-emerald-50 border-emerald-200"),
-    FlightSafetyStatus.WARN: ("ATENÇÃO", "warning", "bg-amber-50 border-amber-200"),
-    FlightSafetyStatus.FAIL: ("REPROVADO", "negative", "bg-rose-50 border-rose-200"),
-    FlightSafetyStatus.NOT_EVALUATED: ("NÃO AVALIADO", "grey", "bg-slate-50 border-slate-200"),
+    FlightSafetyStatus.PASS: ("APROVADO", "positive", CLS_BANNER_OK),
+    FlightSafetyStatus.WARN: ("ATENÇÃO", "warning", CLS_BANNER_WARN),
+    FlightSafetyStatus.FAIL: ("REPROVADO", "negative", CLS_BANNER_FAIL),
+    FlightSafetyStatus.NOT_EVALUATED: ("NÃO AVALIADO", "grey", CLS_CARD_MUTED),
 }
 
 
@@ -78,16 +87,16 @@ def render_flight_safety_panel(
     title: str = "Envelope de Segurança de Voo",
 ) -> ui.card:
     """Render the Flight Safety Envelope panel with traffic-light badges and alerts."""
-    card = ui.card().classes("w-full p-4 shadow-sm")
+    card = ui.card().classes(f"w-full p-4 shadow-sm {CLS_CARD}")
     with card:
         if report is None:
             with ui.row().classes("w-full items-center justify-between"):
-                ui.label(title).classes("text-base font-semibold text-slate-800")
+                ui.label(title).classes(f"text-base font-semibold {CLS_TEXT}")
                 ui.badge("NÃO AVALIADO", color="grey")
             ui.label(
                 "Execute uma simulação 6-DOF para avaliar Fin Flutter, "
                 "Weathercocking, Decolagem, Cargas Estruturais e Recuperação."
-            ).classes("text-sm text-slate-500 mt-1")
+            ).classes(f"text-sm {CLS_TEXT_MUTED} mt-1")
             return card
 
         rows = build_flight_safety_rows(report)
@@ -107,8 +116,8 @@ def render_flight_safety_panel(
                     if report.overall_status == FlightSafetyStatus.FAIL
                     else "help_outline"
                 )
-                ui.icon(icon_name).classes("text-xl text-slate-700")
-                ui.label(title).classes("text-base font-semibold text-slate-800")
+                ui.icon(icon_name).classes(f"text-xl {CLS_TEXT}")
+                ui.label(title).classes(f"text-base font-semibold {CLS_TEXT}")
 
             with ui.row().classes("items-center gap-2 flex-wrap"):
                 ui.badge(
@@ -120,27 +129,25 @@ def render_flight_safety_panel(
 
         with ui.grid(columns=2).classes("w-full gap-2 mt-3 grid-cols-1 lg:grid-cols-2"):
             for row in rows:
-                with ui.card().classes(f"w-full p-3 border shadow-none {row.card_classes}"):
+                with ui.card().classes(f"w-full p-3 shadow-none {row.card_classes}"):
                     with ui.row().classes("w-full items-center justify-between gap-2 flex-wrap"):
                         with ui.column().classes("gap-0"):
                             ui.label(row.category).classes(
-                                "text-[11px] font-medium uppercase tracking-wide text-slate-500"
+                                f"text-[11px] font-medium uppercase tracking-wide {CLS_TEXT_MUTED}"
                             )
-                            ui.label(row.label).classes("text-sm font-semibold text-slate-800")
+                            ui.label(row.label).classes(f"text-sm font-semibold {CLS_TEXT}")
                         with ui.row().classes("items-center gap-2"):
-                            ui.label(row.formatted_value).classes(
-                                "text-sm font-bold text-slate-900"
-                            )
+                            ui.label(row.formatted_value).classes(f"text-sm font-bold {CLS_TEXT}")
                             ui.badge(row.status_label, color=row.badge_color)
                     if row.reference_limit:
                         ui.label(f"Limite: {row.reference_limit}").classes(
-                            "text-xs text-slate-600 mt-1"
+                            f"text-xs {CLS_TEXT_MUTED} mt-1"
                         )
                     if row.detail:
-                        ui.label(row.detail).classes("text-xs text-slate-600 mt-0.5")
+                        ui.label(row.detail).classes(f"text-xs {CLS_TEXT_MUTED} mt-0.5")
                     if row.recommendation:
                         ui.label(row.recommendation).classes(
-                            "text-xs font-medium text-slate-800 mt-1"
+                            f"text-xs font-medium {CLS_TEXT} mt-1"
                         )
     return card
 

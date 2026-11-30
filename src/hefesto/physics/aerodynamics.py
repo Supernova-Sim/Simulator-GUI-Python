@@ -24,14 +24,22 @@ from typing import Final
 
 from hefesto.domain import (
     SURFACE_ROUGHNESS_M,
+    BarrowmanStabilityEstimate,
     DragCurveTable,
     FinComponent,
+    MotorSpec,
     NoseConeKind,
     RocketSpec,
+    TraceCollector,
     TubeComponent,
 )
 from hefesto.physics.constants import DEFAULT_FIN_THICKNESS_M, GEOMETRY_TOLERANCE_M
-from hefesto.physics.geometry import compute_polygon_properties, nose_cone_radius_at
+from hefesto.physics.geometry import (
+    compute_polygon_properties,
+    hollow_cylinder_volume_m3,
+    nose_cone_radius_at,
+)
+from hefesto.physics.structure import derive_rocket_structure
 
 # Reference (ISA sea level) atmosphere: the analytical model is a function of Mach only.
 REFERENCE_DENSITY_KG_M3: Final[float] = 1.225
@@ -240,8 +248,15 @@ def _skin_friction_coefficient(reynolds: float, length_m: float, roughness_m: fl
     return max(smooth, rough)
 
 
+def _require_valid_mach(mach: float) -> float:
+    if isinstance(mach, bool) or not math.isfinite(mach) or mach < 0.0:
+        raise ValueError(f"mach must be finite and >= 0, got {mach!r}")
+    return float(mach)
+
+
 def skin_friction_drag_cd(rocket: RocketSpec, mach: float) -> float:
     """Return the skin-friction drag coefficient at the given Mach number."""
+    mach = _require_valid_mach(mach)
     area_ref = reference_area_m2(rocket)
     length_m = total_length_m(rocket)
     body_length_m = max(length_m - rocket.nose_cone.length_m, GEOMETRY_TOLERANCE_M)
@@ -309,6 +324,7 @@ def _fin_interference_cd(rocket: RocketSpec) -> float:
 
 def pressure_drag_cd(rocket: RocketSpec, mach: float) -> float:
     """Return nose/transition/protuberance pressure drag with the compressible rise."""
+    mach = _require_valid_mach(mach)
     incompressible_cd = (
         _nose_pressure_cd(rocket) + _protuberance_cd(rocket) + _fin_interference_cd(rocket)
     )
@@ -324,6 +340,7 @@ def pressure_drag_cd(rocket: RocketSpec, mach: float) -> float:
 
 def base_drag_coefficient(rocket: RocketSpec, mach: float) -> float:
     """Return the power-off base drag coefficient (plume attenuation applied elsewhere)."""
+    mach = _require_valid_mach(mach)
     area_ratio = base_area_m2(rocket) / reference_area_m2(rocket)
     if mach < 1.0:
         coefficient = _BASE_DRAG_SUBSONIC_OFFSET + _BASE_DRAG_SUBSONIC_SLOPE * mach**2
@@ -350,6 +367,8 @@ def plume_relief_fraction(rocket: RocketSpec) -> float:
 def compute_analytical_drag_curves(
     rocket: RocketSpec,
     mach_grid: Sequence[float] | None = None,
+    *,
+    trace: TraceCollector | None = None,
 ) -> DragCurveTable:
     """Build power_off/power_on Cd(Mach) from RocketSpec geometry (see module docstring)."""
     grid = tuple(float(mach) for mach in (DEFAULT_MACH_GRID if mach_grid is None else mach_grid))
@@ -372,11 +391,254 @@ def compute_analytical_drag_curves(
         cd_power_off.append(total_off)
         cd_power_on.append(total_off - base_cd * plume)
 
+    if trace is not None:
+        a_ref = reference_area_m2(rocket)
+        trace.record_step(
+            step_id="aero.reference_area",
+            label="Área de Referência Aerodinâmica",
+            symbol="A_ref",
+            formula="A_ref = π · R_ref²",
+            substituted=f"π · {rocket.radius_m:.4f}² = {a_ref:.6f} m²",
+            value=a_ref,
+            unit="m²",
+            status="ok",
+            source_ref="physics/aerodynamics.py::reference_area_m2",
+            stage_id="aerodynamics",
+        )
+        trace.record_step(
+            step_id="aero.plume_relief",
+            label="Alívio de Arrasto de Base (Pluma)",
+            symbol="η_plume",
+            formula="η_plume = (A_exit / A_base) · η_emp",
+            substituted=(
+                f"{plume_area_fraction(rocket):.4f} · {PLUME_RELIEF_EFFICIENCY:.2f} = {plume:.4f}"
+            ),
+            value=plume,
+            unit="",
+            status="ok",
+            source_ref="physics/aerodynamics.py::plume_relief_fraction",
+            stage_id="aerodynamics",
+        )
+        for key, regime_label, target_mach in (
+            ("aero.cd_subsonic", "Cd Analítico Subsônico (M=0.30)", 0.30),
+            ("aero.cd_transonic", "Cd Analítico Transônico (M=0.95)", 0.95),
+            ("aero.cd_supersonic", "Cd Analítico Supersônico (M=1.50)", 1.50),
+        ):
+            cd_f = skin_friction_drag_cd(rocket, target_mach)
+            cd_p = pressure_drag_cd(rocket, target_mach)
+            cd_b = base_drag_coefficient(rocket, target_mach)
+            cd_tot = cd_f + cd_p + cd_b
+            cd_on = cd_tot - cd_b * plume
+            trace.record_step(
+                step_id=key,
+                label=regime_label,
+                symbol=f"Cd(M={target_mach:.2f})",
+                formula="Cd_off = Cd_friction + Cd_pressure + Cd_base",
+                substituted=(
+                    f"{cd_f:.4f} + {cd_p:.4f} + {cd_b:.4f} = {cd_tot:.4f} "
+                    f"(power-on={cd_on:.4f})"
+                ),
+                value=cd_tot,
+                unit="",
+                status="ok",
+                source_ref="physics/aerodynamics.py::compute_analytical_drag_curves",
+                stage_id="aerodynamics",
+            )
+
     return DragCurveTable(
         mach=list(grid),
         cd_power_off=cd_power_off,
         cd_power_on=cd_power_on,
         source="analytical",
+    )
+
+
+_BARROWMAN_FIN_STRIPS: Final[int] = 80
+
+
+def _polygon_chord_at_y(
+    points: Sequence[tuple[float, float]],
+    y_target: float,
+) -> tuple[float, float] | None:
+    """Return (x_le, x_te) intersections of a horizontal line y=y_target with a fin polygon."""
+    xs: list[float] = []
+    n = len(points)
+    for idx in range(n):
+        x1, y1 = points[idx]
+        x2, y2 = points[(idx + 1) % n]
+        if (y1 <= y_target < y2) or (y2 <= y_target < y1):
+            t = (y_target - y1) / (y2 - y1)
+            xs.append(x1 + t * (x2 - x1))
+    if len(xs) < 2:
+        return None
+    return min(xs), max(xs)
+
+
+def _compute_nose_barrowman(rocket: RocketSpec) -> tuple[float, float]:
+    """Compute Barrowman (C_N_alpha, x_cp) for the nose cone in nose_to_tail coordinates."""
+    nose = rocket.nose_cone
+    base_radius = nose.base_radius_m if nose.base_radius_m is not None else rocket.radius_m
+    length = nose.length_m
+    dx = length / _NOSE_SLICES
+    volume_m3 = 0.0
+    for idx in range(_NOSE_SLICES):
+        x_m = (idx + 0.5) * dx
+        r_m = nose_cone_radius_at(
+            x_m,
+            length,
+            base_radius,
+            nose.kind,
+            power=nose.power,
+            haack_parameter=nose.haack_parameter,
+        )
+        volume_m3 += math.pi * (r_m**2) * dx
+    base_area = math.pi * (base_radius**2)
+    cn_alpha_nose = 2.0 * ((base_radius / rocket.radius_m) ** 2)
+    cp_nose_local = length - (volume_m3 / base_area) if base_area > 0.0 else 0.5 * length
+    return cn_alpha_nose, nose.position_m + cp_nose_local
+
+
+def _compute_fins_barrowman(rocket: RocketSpec) -> tuple[float, float]:
+    """Compute Barrowman (C_N_alpha, x_cp) for trapezoidal or freeform fin sets."""
+    fins = rocket.fins
+    d_ref = 2.0 * rocket.radius_m
+    r_body = fins.radius_m if fins.radius_m is not None else rocket.radius_m
+
+    if (
+        fins.root_chord_m is not None
+        and fins.tip_chord_m is not None
+        and fins.span_m is not None
+    ):
+        c_r = fins.root_chord_m
+        c_t = fins.tip_chord_m
+        span = fins.span_m
+        x_r = 0.0 if fins.sweep_length_m is None else fins.sweep_length_m
+        if span <= 0.0 or (c_r + c_t) <= 0.0:
+            raise ValueError(f"Fin set '{fins.name}' has non-positive span or chord sum")
+        l_f = math.hypot(span, x_r + 0.5 * (c_t - c_r))
+        k_fb = 1.0 + r_body / (span + r_body)
+        cn_alpha_fins = (
+            k_fb
+            * (4.0 * fins.count * ((span / d_ref) ** 2))
+            / (1.0 + math.sqrt(1.0 + (2.0 * l_f / (c_r + c_t)) ** 2))
+        )
+        x_cp_local = (
+            (x_r / 3.0) * ((c_r + 2.0 * c_t) / (c_r + c_t))
+            + (1.0 / 6.0) * (c_r + c_t - (c_r * c_t) / (c_r + c_t))
+        )
+        return cn_alpha_fins, fins.position_m + x_cp_local
+
+    # Freeform polygon: stripwise integration matches exact Barrowman on trapezoids.
+    pts = fins.shape_points_m
+    y_min = min(y for _, y in pts)
+    y_max = max(y for _, y in pts)
+    span = y_max - y_min
+    if span <= 0.0:
+        raise ValueError(f"Fin set '{fins.name}' has zero radial span")
+
+    dy = span / _BARROWMAN_FIN_STRIPS
+    area_m2 = 0.0
+    x_ac_moment = 0.0
+    mid_points: list[tuple[float, float]] = []
+    for idx in range(_BARROWMAN_FIN_STRIPS):
+        y_mid = y_min + (idx + 0.5) * dy
+        bounds = _polygon_chord_at_y(pts, y_mid)
+        if bounds is None:
+            continue
+        x_le, x_te = bounds
+        chord = x_te - x_le
+        if chord <= 0.0:
+            continue
+        area_m2 += chord * dy
+        x_ac_moment += (x_le + 0.25 * chord) * chord * dy
+        mid_points.append((0.5 * (x_le + x_te), y_mid))
+
+    if area_m2 <= 0.0 or len(mid_points) < 2:
+        raise ValueError(f"Fin set '{fins.name}' has degenerate freeform planform area")
+
+    # Mid-chord curve arc length scaled from midpoint span to full span.
+    mid_arc = sum(
+        math.hypot(
+            mid_points[i + 1][0] - mid_points[i][0],
+            mid_points[i + 1][1] - mid_points[i][1],
+        )
+        for i in range(len(mid_points) - 1)
+    )
+    sampled_span = mid_points[-1][1] - mid_points[0][1]
+    l_f = mid_arc * (span / sampled_span) if sampled_span > 0.0 else span
+    mean_chord_sum = 2.0 * area_m2 / span
+    k_fb = 1.0 + r_body / (span + r_body)
+    cn_alpha_fins = (
+        k_fb
+        * (4.0 * fins.count * ((span / d_ref) ** 2))
+        / (1.0 + math.sqrt(1.0 + (2.0 * l_f / mean_chord_sum) ** 2))
+    )
+    x_cp_local = x_ac_moment / area_m2
+    return cn_alpha_fins, fins.position_m + x_cp_local
+
+
+def compute_barrowman_cp(
+    rocket: RocketSpec,
+    motor: MotorSpec | None = None,
+) -> BarrowmanStabilityEstimate:
+    """Compute subsonic Barrowman CP and dry/loaded static stability margins (nose_to_tail)."""
+    d_ref = 2.0 * rocket.radius_m
+    cn_nose, cp_nose_m = _compute_nose_barrowman(rocket)
+    cn_fins, cp_fins_m = _compute_fins_barrowman(rocket)
+    cn_total = cn_nose + cn_fins
+    if cn_total <= 0.0:
+        raise ValueError("Total Barrowman C_N_alpha must be positive")
+    cp_axial_m = (cn_nose * cp_nose_m + cn_fins * cp_fins_m) / cn_total
+
+    summary = derive_rocket_structure(rocket)
+    struct_mass_kg = (
+        rocket.dry_mass_override_kg
+        if rocket.dry_mass_override_kg is not None
+        else summary.dry_mass_kg
+    )
+    struct_cg_m = summary.center_of_mass_m
+
+    if motor is None:
+        cg_dry_m = struct_cg_m
+        cg_loaded_m: float | None = None
+        sm_dry_cal = (cp_axial_m - cg_dry_m) / d_ref
+        sm_loaded_cal: float | None = None
+    else:
+        case_mass_kg = motor.casing.dry_mass_kg
+        case_cg_m = rocket.motor_position_m - motor.casing.center_of_dry_mass_m
+        burnout_mass_kg = struct_mass_kg + case_mass_kg
+        cg_dry_m = (struct_mass_kg * struct_cg_m + case_mass_kg * case_cg_m) / burnout_mass_kg
+
+        prop_mass_kg = (
+            sum(
+                hollow_cylinder_volume_m3(g.outer_radius_m, g.inner_radius_m, g.length_m)
+                for g in motor.grains
+            )
+            * motor.propellant_density_kg_m3
+        )
+        prop_cg_m = rocket.motor_position_m - motor.grains_center_of_mass_m
+        loaded_mass_kg = burnout_mass_kg + prop_mass_kg
+        cg_loaded_m = (
+            struct_mass_kg * struct_cg_m
+            + case_mass_kg * case_cg_m
+            + prop_mass_kg * prop_cg_m
+        ) / loaded_mass_kg
+
+        sm_dry_cal = (cp_axial_m - cg_dry_m) / d_ref
+        sm_loaded_cal = (cp_axial_m - cg_loaded_m) / d_ref
+
+    return BarrowmanStabilityEstimate(
+        cp_axial_m=cp_axial_m,
+        cn_alpha_total=cn_total,
+        cn_alpha_nose=cn_nose,
+        cn_alpha_fins=cn_fins,
+        cp_nose_m=cp_nose_m,
+        cp_fins_m=cp_fins_m,
+        cg_dry_m=cg_dry_m,
+        cg_loaded_m=cg_loaded_m,
+        static_margin_dry_cal=sm_dry_cal,
+        static_margin_loaded_cal=sm_loaded_cal,
+        reference_diameter_m=d_ref,
     )
 
 
@@ -391,6 +653,7 @@ __all__ = [
     "base_drag_coefficient",
     "body_tubes",
     "compute_analytical_drag_curves",
+    "compute_barrowman_cp",
     "plume_area_fraction",
     "plume_relief_fraction",
     "pressure_drag_cd",

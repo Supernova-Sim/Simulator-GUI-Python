@@ -109,7 +109,7 @@ def test_parse_rasaero_rejects_malformed_exports(csv_text: str, match: str) -> N
 
 
 def test_rocket_builder_dispatches_rasaero_and_rejects_stale_csv_assets() -> None:
-    from hefesto.services import load_rocket_spec
+    from hefesto.services import load_rocket_spec, prepare_rocket_build
 
     rocket = load_rocket_spec("hefesto_1.4")
     table = parse_rasaero_csv_text(RASAERO_CSV, source_name="l.cs")
@@ -121,14 +121,14 @@ def test_rocket_builder_dispatches_rasaero_and_rejects_stale_csv_assets() -> Non
             "power_on_drag": power_on_drag,
         }
     )
-    built = build_rocket(rasaero_rocket)
+    built = build_rocket(prepare_rocket_build(rasaero_rocket))
     assert built.power_off_drag(0.5) == pytest.approx(0.519, rel=1e-9)
     assert built.power_on_drag(0.7) == pytest.approx(0.554, rel=1e-9)
 
     legacy = load_rocket_spec("hefesto_v1")
     stale = legacy.model_copy(update={"drag_source": "ork_sim"})
     with pytest.raises(ValueError, match="requires in-memory curves"):
-        build_rocket(stale)
+        prepare_rocket_build(stale)
 
 
 def test_build_rocket_spec_honors_rasaero_csv_preset_source(tmp_path: Path) -> None:
@@ -136,6 +136,7 @@ def test_build_rocket_spec_honors_rasaero_csv_preset_source(tmp_path: Path) -> N
         build_rocket_spec,
         load_motor_spec,
         load_rocket_preset,
+        prepare_rocket_build,
     )
 
     drag_dir = tmp_path / "data" / "assets" / "drag"
@@ -152,5 +153,5 @@ def test_build_rocket_spec_honors_rasaero_csv_preset_source(tmp_path: Path) -> N
     assert rocket.power_off_drag.asset_name is None
     assert rocket.power_off_drag.points == ((0.3, 0.494), (0.5, 0.519), (0.7, 0.558))
     assert rocket.power_on_drag.points == ((0.3, 0.49), (0.5, 0.515), (0.7, 0.554))
-    built = build_rocket(rocket, motor=None)
+    built = build_rocket(prepare_rocket_build(rocket), motor=None)
     assert built.power_off_drag(0.6) == pytest.approx(0.5385, rel=1e-9)

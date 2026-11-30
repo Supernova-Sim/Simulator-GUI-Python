@@ -39,15 +39,14 @@ from hefesto.adapters.openrocket import (
 )
 from hefesto.adapters.rocketpy import (
     OutputSelection,
+    attach_air_brakes,
     build_environment,
     build_netcdf_dictionary,
     build_rocket,
     build_solid_motor,
-    compute_rocket_dry_mass_kg,
     execute_flight,
     extract_flight_result,
     run_flight,
-    validate_motor_geometry_fit,
 )
 
 __all__ = [
@@ -66,11 +65,11 @@ __all__ = [
     "PropertyConstraint",
     "PropertyKind",
     "apply_overrides_to_props",
+    "attach_air_brakes",
     "build_environment",
     "build_netcdf_dictionary",
     "build_rocket",
     "build_solid_motor",
-    "compute_rocket_dry_mass_kg",
     "execute_flight",
     "extract_flight_result",
     "extract_grains_from_props",
@@ -82,7 +81,6 @@ __all__ = [
     "run_flight",
     "run_openmotor_ric",
     "simulate_ric_detailed",
-    "validate_motor_geometry_fit",
     "validate_override",
     "validate_ric_dict",
 ]

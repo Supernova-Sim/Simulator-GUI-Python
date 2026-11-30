@@ -1,4 +1,4 @@
-"""RocketPy Rocket assembly in nose_to_tail coordinates with in-memory drag curves."""
+"""RocketPy Rocket assembly in nose_to_tail coordinates from a PreparedRocketBuild DTO."""
 
 from __future__ import annotations
 
@@ -8,18 +8,14 @@ from typing import Final
 
 from rocketpy import Function, Rocket, SolidMotor
 
-from hefesto.adapters.aerodynamics import DragModelProtocol
+from hefesto.adapters.rocketpy.air_brakes_builder import attach_air_brakes
 from hefesto.adapters.rocketpy.motor_builder import build_solid_motor
 from hefesto.domain import (
-    DragCurveSpec,
-    FinComponent,
+    AirBrakeControllerProtocol,
     FinGeometryMode,
     FinSetSpec,
     GeometryValidationError,
-    MassMode,
-    PointMassComponent,
-    RocketSpec,
-    TubeComponent,
+    PreparedRocketBuild,
 )
 
 _ROCKET_COORDINATE_SYSTEM: Final[str] = "nose_to_tail"
@@ -46,125 +42,9 @@ def _polygon_area_m2(points_m: Sequence[tuple[float, float]]) -> float:
     return area
 
 
-def compute_rocket_dry_mass_kg(
-    rocket: RocketSpec,
-    mass_mode: MassMode | None = None,
-) -> float:
-    """Compute RocketSpec dry mass without motor according to MassMode."""
-    if mass_mode == "measured":
-        if rocket.dry_mass_override_kg is None:
-            raise ValueError(
-                "mass_mode='measured' requires rocket.dry_mass_override_kg to be set"
-            )
-        return _require_positive_finite(rocket.dry_mass_override_kg, "dry_mass_override_kg")
-    if mass_mode is None and rocket.dry_mass_override_kg is not None:
-        return _require_positive_finite(rocket.dry_mass_override_kg, "dry_mass_override_kg")
-    if mass_mode not in (None, "calculated"):
-        raise ValueError(f"Unsupported mass_mode: {mass_mode!r}")
-
-    total_mass_kg = 0.0
-    for component in rocket.components:
-        if isinstance(component, TubeComponent):
-            if component.mass_override_kg is not None:
-                total_mass_kg += component.mass_override_kg
-                continue
-            volume_m3 = (
-                math.pi
-                * (component.outer_radius_m**2 - component.inner_radius_m**2)
-                * component.length_m
-            )
-            total_mass_kg += volume_m3 * component.density_kg_m3
-        elif isinstance(component, PointMassComponent):
-            total_mass_kg += component.mass_kg
-        elif isinstance(component, FinComponent):
-            area_m2 = _polygon_area_m2(component.shape_points_m)
-            total_mass_kg += (
-                component.count * area_m2 * component.thickness_m * component.density_kg_m3
-            )
-        else:
-            raise TypeError(f"Unsupported RocketComponent: {type(component)!r}")
-
-    # Mirrors physics.structure.derive_rocket_structure: adapters cannot import physics.
-    shell = rocket.nose_cone.shell
-    if shell is not None:
-        total_mass_kg += shell.mass_kg
-
-    return _require_positive_finite(total_mass_kg, "dry_mass_kg")
-
-
-def _to_linear_drag_function(
-    points: Sequence[tuple[float, float]],
-    *,
-    factor: float,
-    label: str,
-) -> Function:
-    scaled: list[tuple[float, float]] = []
-    prev_mach: float | None = None
-    for idx, (mach, cd) in enumerate(points):
-        m_val = float(mach)
-        cd_val = float(cd) * factor
-        if not (math.isfinite(m_val) and math.isfinite(cd_val)) or m_val < 0.0 or cd_val < 0.0:
-            raise ValueError(f"{label} point [{idx}] must be finite and >= 0: {(m_val, cd_val)!r}")
-        if prev_mach is not None and m_val <= prev_mach:
-            raise ValueError(f"{label} Mach must strictly increase at [{idx}]")
-        prev_mach = m_val
-        scaled.append((m_val, cd_val))
-    if len(scaled) < 2:
-        raise ValueError(f"{label} requires at least 2 points, got {len(scaled)}")
+def _to_linear_drag_function(points: Sequence[tuple[float, float]]) -> Function:
     # RocketPy treats raw lists as spline by default; linear+constant matches CSV drag parity.
-    return Function(scaled, interpolation="linear", extrapolation="constant")
-
-
-def _in_memory_curves(
-    rocket: RocketSpec,
-    source: str,
-) -> tuple[DragCurveSpec, DragCurveSpec]:
-    """Return the materialized curves of a computed source, rejecting stale CSV assets."""
-    curves = (rocket.power_off_drag, rocket.power_on_drag)
-    assets = [curve.asset_name for curve in curves if curve.asset_name is not None]
-    if assets:
-        raise ValueError(
-            f"drag_source={source!r} requires in-memory curves, got CSV assets {assets!r}"
-        )
-    return curves
-
-
-def _resolve_drag_curve_specs(rocket: RocketSpec) -> tuple[DragCurveSpec, DragCurveSpec]:
-    """Dispatch RocketSpec.drag_source into its (power_off, power_on) curve pair."""
-    match rocket.drag_source:
-        case "legacy_csv":
-            return rocket.power_off_drag, rocket.power_on_drag
-        case "analytical":
-            return _in_memory_curves(rocket, "analytical")
-        case "ork_sim":
-            return _in_memory_curves(rocket, "ork_sim")
-        case "rasaero_csv":
-            return _in_memory_curves(rocket, "rasaero_csv")
-        case _:
-            raise ValueError(f"Unsupported drag_source: {rocket.drag_source!r}")
-
-
-def _resolve_drag_functions(
-    rocket: RocketSpec,
-    *,
-    drag_model: DragModelProtocol | None,
-    drag_factor: float,
-) -> tuple[Function, Function]:
-    factor = _require_positive_finite(drag_factor, "drag_factor")
-    if drag_model is None:
-        power_off_drag, power_on_drag = _resolve_drag_curve_specs(rocket)
-        return (
-            _to_linear_drag_function(power_off_drag.points, factor=factor, label="power_off_drag"),
-            _to_linear_drag_function(power_on_drag.points, factor=factor, label="power_on_drag"),
-        )
-    return (
-        _to_linear_drag_function(
-            drag_model.power_off_curve(), factor=factor, label="power_off_drag"
-        ),
-        _to_linear_drag_function(
-            drag_model.power_on_curve(), factor=factor, label="power_on_drag"
-        ),
-    )
+    return Function(list(points), interpolation="linear", extrapolation="constant")
 
 
 def _derive_trapezoidal_params(fins: FinSetSpec) -> tuple[float, float, float, float]:
@@ -234,51 +114,28 @@ def _attach_fins(
 
 
 def build_rocket(
-    rocket: RocketSpec,
+    prepared: PreparedRocketBuild,
     *,
     motor: SolidMotor | None = None,
-    drag_model: DragModelProtocol | None = None,
-    drag_factor: float = 1.0,
-    thrust_factor: float = 1.0,
-    dry_mass_kg: float | None = None,
-    mass_mode: MassMode | None = None,
-    fin_geometry_mode: FinGeometryMode = "freeform",
+    air_brake_controller: AirBrakeControllerProtocol | None = None,
 ) -> Rocket:
-    """Assemble a RocketPy Rocket in nose_to_tail orientation using in-memory curves."""
+    """Assemble a RocketPy Rocket in nose_to_tail orientation from a PreparedRocketBuild."""
+    rocket = prepared.rocket
     if rocket.coordinate_system != _ROCKET_COORDINATE_SYSTEM:
         raise GeometryValidationError(
             f"Rocket coordinate_system must be {_ROCKET_COORDINATE_SYSTEM!r}, "
             f"got {rocket.coordinate_system!r}"
         )
 
-    resolved_mass_kg = (
-        compute_rocket_dry_mass_kg(rocket, mass_mode=mass_mode)
-        if dry_mass_kg is None
-        else _require_positive_finite(dry_mass_kg, "dry_mass_kg")
-    )
-    resolved_inertia_kg_m2 = rocket.inertia_kg_m2
-    if mass_mode == "measured" and dry_mass_kg is None:
-        # Keep the inertia tensor consistent with the measured dry mass.
-        calculated_mass_kg = compute_rocket_dry_mass_kg(rocket, mass_mode="calculated")
-        inertia_scale = resolved_mass_kg / calculated_mass_kg
-        if inertia_scale != 1.0:
-            resolved_inertia_kg_m2 = tuple(
-                moment * inertia_scale for moment in rocket.inertia_kg_m2
-            )
-    resolved_motor = (
-        build_solid_motor(rocket.motor, thrust_factor=thrust_factor) if motor is None else motor
-    )
-    power_off_fn, power_on_fn = _resolve_drag_functions(
-        rocket,
-        drag_model=drag_model,
-        drag_factor=drag_factor,
-    )
+    resolved_motor = build_solid_motor(prepared.motor_build) if motor is None else motor
+    power_off_fn = _to_linear_drag_function(prepared.power_off_drag_curve)
+    power_on_fn = _to_linear_drag_function(prepared.power_on_drag_curve)
 
     rkt = Rocket(
         radius=rocket.radius_m,
-        mass=resolved_mass_kg,
-        inertia=resolved_inertia_kg_m2,
-        center_of_mass_without_motor=rocket.center_of_mass_without_motor_m,
+        mass=prepared.dry_mass_kg,
+        inertia=prepared.inertia_kg_m2,
+        center_of_mass_without_motor=prepared.center_of_mass_without_motor_m,
         coordinate_system_orientation=_ROCKET_COORDINATE_SYSTEM,
         power_off_drag=power_off_fn,
         power_on_drag=power_on_fn,
@@ -295,7 +152,7 @@ def build_rocket(
         base_radius=nose.base_radius_m,
     )
 
-    _attach_fins(rkt, fins=rocket.fins, fin_geometry_mode=fin_geometry_mode)
+    _attach_fins(rkt, fins=rocket.fins, fin_geometry_mode=prepared.fin_geometry_mode)
 
     rail_buttons = rocket.rail_buttons
     rkt.set_rail_buttons(
@@ -317,10 +174,17 @@ def build_rocket(
         )
 
     rkt.add_motor(resolved_motor, position=rocket.motor_position_m)
+
+    if prepared.air_brakes_control is not None and prepared.air_brakes_control.enabled:
+        if air_brake_controller is None:
+            raise ValueError(
+                "air_brake_controller is required when air_brakes_control.enabled is True"
+            )
+        attach_air_brakes(rkt, prepared, air_brake_controller)
+
     return rkt
 
 
 __all__ = [
     "build_rocket",
-    "compute_rocket_dry_mass_kg",
 ]

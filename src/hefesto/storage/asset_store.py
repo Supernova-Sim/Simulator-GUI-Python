@@ -196,5 +196,35 @@ class AssetStore:
         target = resolve_safe_relative_path(self.paths.openrocket_cache_dir, f"{slug}.json")
         return atomic_write_text(target, payload_json)
 
+    def prune_obsolete_openrocket_cache(
+        self,
+        parser_version: str,
+        *,
+        sha256: str | None = None,
+    ) -> int:
+        """Remove cached .ork JSON files whose version suffix differs from parser_version."""
+        version_slug = validate_safe_slug(parser_version, "parser_version")
+        sha_prefix = (
+            f"{validate_safe_slug(sha256, 'sha256')}_" if sha256 is not None else None
+        )
+        cache_dir = self.paths.openrocket_cache_dir
+        if not cache_dir.is_dir():
+            return 0
+        resolved_root = cache_dir.resolve()
+        current_suffix = f"_{version_slug}.json"
+        removed = 0
+        for item in sorted(cache_dir.glob("*.json")):
+            if not item.is_file():
+                continue
+            if not item.resolve().is_relative_to(resolved_root):
+                continue
+            if sha_prefix is not None and not item.name.startswith(sha_prefix):
+                continue
+            if item.name.endswith(current_suffix):
+                continue
+            item.unlink(missing_ok=True)
+            removed += 1
+        return removed
+
 
 __all__ = ["ASSET_EXTENSION_WHITELIST", "AssetStore"]

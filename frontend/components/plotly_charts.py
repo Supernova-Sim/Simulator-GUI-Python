@@ -4,11 +4,21 @@ from __future__ import annotations
 
 import math
 from bisect import bisect_right
+from dataclasses import dataclass
 
 import plotly.graph_objects as go
 from nicegui import ui
 from plotly.subplots import make_subplots
 
+from frontend.theme import (
+    CLS_CARD,
+    CLS_CARD_MUTED,
+    CLS_TEXT,
+    CLS_TEXT_MUTED,
+    DEFAULT_THEME_MODE,
+    ThemeMode,
+    get_plotly_theme,
+)
 from hefesto.domain import BallisticsResult, FlightResult, SimulationResult
 
 _PA_PER_MPA = 1_000_000.0
@@ -79,7 +89,14 @@ def _align_trajectory_3d(
     return times, xs, ys, zs
 
 
-def _empty_figure(title: str, message: str, *, height: int = 440) -> go.Figure:
+def _empty_figure(
+    title: str,
+    message: str,
+    *,
+    height: int = 440,
+    theme_mode: ThemeMode = DEFAULT_THEME_MODE,
+) -> go.Figure:
+    palette = get_plotly_theme(theme_mode)
     fig = go.Figure()
     fig.add_annotation(
         text=message,
@@ -88,11 +105,14 @@ def _empty_figure(title: str, message: str, *, height: int = 440) -> go.Figure:
         x=0.5,
         y=0.5,
         showarrow=False,
-        font={"size": 14, "color": "#64748b"},
+        font={"size": 14, "color": palette.empty_text_color},
     )
     fig.update_layout(
         title={"text": title, "x": 0.02, "xanchor": "left"},
-        template="plotly_white",
+        template=palette.template,
+        paper_bgcolor=palette.paper_bgcolor,
+        plot_bgcolor=palette.plot_bgcolor,
+        font={"color": palette.font_color},
         height=height,
         xaxis={"visible": False},
         yaxis={"visible": False},
@@ -107,10 +127,15 @@ def _apply_standard_layout(
     title: str,
     height: int = 620,
     hovermode: str = "x unified",
+    theme_mode: ThemeMode = DEFAULT_THEME_MODE,
 ) -> go.Figure:
+    palette = get_plotly_theme(theme_mode)
     fig.update_layout(
         title={"text": title, "x": 0.02, "xanchor": "left"},
-        template="plotly_white",
+        template=palette.template,
+        paper_bgcolor=palette.paper_bgcolor,
+        plot_bgcolor=palette.plot_bgcolor,
+        font={"color": palette.font_color},
         height=height,
         hovermode=hovermode,
         legend={
@@ -213,9 +238,13 @@ def build_trajectory_3d_figure(flight: FlightResult | None) -> go.Figure:
         )
     )
 
+    palette = get_plotly_theme(DEFAULT_THEME_MODE)
     fig.update_layout(
         title={"text": "Trajetória 3D do Voo (Referencial Local)", "x": 0.02, "xanchor": "left"},
-        template="plotly_white",
+        template=palette.template,
+        paper_bgcolor=palette.paper_bgcolor,
+        plot_bgcolor=palette.plot_bgcolor,
+        font={"color": palette.font_color},
         height=560,
         scene={
             "xaxis_title": "X Leste (m)",
@@ -605,12 +634,272 @@ def build_propulsion_figure(
     return _apply_standard_layout(fig, title="Propulsão e Balística Interna", height=680)
 
 
+def build_air_brakes_figure(flight: FlightResult | None) -> go.Figure:
+    """Dual-axis telemetry chart for Air Brakes: deployment [0..1] (left) and Cd (right)."""
+    if flight is None:
+        return _empty_figure(
+            "Telemetria de Air Brakes",
+            "Nenhuma simulação de voo executada.",
+            height=520,
+        )
+    if not flight.air_brake_time_s:
+        return _empty_figure(
+            "Telemetria de Air Brakes",
+            "Sem telemetria de Air Brakes nesta execução (desativado ou não extraído).",
+            height=520,
+        )
+
+    times = list(flight.air_brake_time_s)
+    commanded = list(flight.air_brake_commanded_deployment)
+    actual = list(flight.air_brake_actual_deployment)
+    cds = list(flight.air_brake_cd)
+
+    fig = make_subplots(specs=[[{"secondary_y": True}]])
+    fig.add_trace(
+        go.Scatter(
+            x=times,
+            y=commanded,
+            mode="lines",
+            name="Abertura Comandada [0..1]",
+            line={"color": "#0284c7", "width": 2, "dash": "dash"},
+        ),
+        secondary_y=False,
+    )
+    fig.add_trace(
+        go.Scatter(
+            x=times,
+            y=actual,
+            mode="lines",
+            name="Abertura Real [0..1]",
+            line={"color": "#059669", "width": 2.5},
+        ),
+        secondary_y=False,
+    )
+    fig.add_trace(
+        go.Scatter(
+            x=times,
+            y=cds,
+            mode="lines",
+            name="Cd do Air Brake (-)",
+            line={"color": "#ea580c", "width": 2},
+        ),
+        secondary_y=True,
+    )
+
+    if flight.air_brake_max_normal_force_n is not None:
+        palette = get_plotly_theme(DEFAULT_THEME_MODE)
+        fig.add_annotation(
+            text=f"Força Normal Máx. nas Pás: {flight.air_brake_max_normal_force_n:.1f} N",
+            xref="paper",
+            yref="paper",
+            x=0.01,
+            y=0.98,
+            xanchor="left",
+            yanchor="top",
+            showarrow=False,
+            bgcolor=palette.annotation_bgcolor,
+            bordercolor=palette.annotation_bordercolor,
+            borderwidth=1,
+            borderpad=5,
+            font={"size": 12, "color": palette.annotation_font_color},
+        )
+
+    fig.update_xaxes(title_text="Tempo (s)")
+    fig.update_yaxes(
+        title_text="Abertura [0..1]",
+        range=[-0.03, 1.08],
+        secondary_y=False,
+    )
+    fig.update_yaxes(
+        title_text="Cd do Air Brake (-)",
+        rangemode="tozero",
+        secondary_y=True,
+    )
+    return _apply_standard_layout(
+        fig,
+        title="Air Brakes — Abertura Comandada vs. Real e Cd",
+        height=520,
+    )
+
+
+@dataclass(frozen=True)
+class ComparisonMetricRow:
+    """One scalar metric row comparing Run A vs. Run B with formatted delta."""
+
+    label: str
+    unit: str
+    value_a: float | None
+    value_b: float | None
+    delta: float | None
+
+
+def _run_comparison_label(run: SimulationResult) -> str:
+    has_ab = bool(run.flight.air_brake_time_s) or (
+        run.flight.air_brake_max_normal_force_n is not None
+    )
+    tag = "Com Air Brake" if has_ab else "Sem Air Brake"
+    return f"{run.run_id} ({tag})"
+
+
+def build_run_comparison_rows(
+    run_a: SimulationResult,
+    run_b: SimulationResult,
+) -> tuple[ComparisonMetricRow, ...]:
+    """Compute scalar delta metrics between two SimulationResult snapshots."""
+    fa = run_a.flight
+    fb = run_b.flight
+    force_a = fa.air_brake_max_normal_force_n
+    force_b = fb.air_brake_max_normal_force_n
+    force_delta = (
+        (force_b - force_a)
+        if (force_a is not None and force_b is not None)
+        else (force_b if force_b is not None else (-force_a if force_a is not None else None))
+    )
+    return (
+        ComparisonMetricRow(
+            label="Apogeu AGL",
+            unit="m",
+            value_a=fa.apogee_agl_m,
+            value_b=fb.apogee_agl_m,
+            delta=fb.apogee_agl_m - fa.apogee_agl_m,
+        ),
+        ComparisonMetricRow(
+            label="Tempo de Apogeu",
+            unit="s",
+            value_a=fa.apogee_time_s,
+            value_b=fb.apogee_time_s,
+            delta=fb.apogee_time_s - fa.apogee_time_s,
+        ),
+        ComparisonMetricRow(
+            label="Velocidade Máxima",
+            unit="m/s",
+            value_a=fa.max_speed_ms,
+            value_b=fb.max_speed_ms,
+            delta=fb.max_speed_ms - fa.max_speed_ms,
+        ),
+        ComparisonMetricRow(
+            label="Força Máx. nas Pás",
+            unit="N",
+            value_a=force_a,
+            value_b=force_b,
+            delta=force_delta,
+        ),
+    )
+
+
+def build_run_comparison_figure(
+    run_a: SimulationResult | None,
+    run_b: SimulationResult | None,
+) -> go.Figure:
+    """Overlay altitude AGL and vertical velocity of up to two SimulationResults."""
+    if run_a is None or run_b is None:
+        return _empty_figure(
+            "Comparação de Execuções",
+            "Selecione 2 execuções salvas no histórico para comparar.",
+            height=560,
+        )
+
+    has_any = any(
+        (
+            run_a.flight.altitude_agl_series,
+            run_b.flight.altitude_agl_series,
+            run_a.flight.vertical_velocity_series,
+            run_b.flight.vertical_velocity_series,
+        )
+    )
+    if not has_any:
+        return _empty_figure(
+            "Comparação de Execuções",
+            "Séries de altitude e velocidade vertical indisponíveis nas execuções selecionadas.",
+            height=560,
+        )
+
+    label_a = _run_comparison_label(run_a)
+    label_b = _run_comparison_label(run_b)
+
+    fig = make_subplots(
+        rows=2,
+        cols=1,
+        shared_xaxes=True,
+        vertical_spacing=0.10,
+        subplot_titles=(
+            "Altitude AGL (m)",
+            "Velocidade Vertical Vz (m/s)",
+        ),
+    )
+
+    if run_a.flight.altitude_agl_series:
+        ta, za = _unpack_series(run_a.flight.altitude_agl_series)
+        fig.add_trace(
+            go.Scatter(
+                x=ta,
+                y=za,
+                mode="lines",
+                name=f"Alt. — {label_a}",
+                line={"color": "#0284c7", "width": 2.4},
+            ),
+            row=1,
+            col=1,
+        )
+    if run_b.flight.altitude_agl_series:
+        tb, zb = _unpack_series(run_b.flight.altitude_agl_series)
+        fig.add_trace(
+            go.Scatter(
+                x=tb,
+                y=zb,
+                mode="lines",
+                name=f"Alt. — {label_b}",
+                line={"color": "#ea580c", "width": 2.4, "dash": "dash"},
+            ),
+            row=1,
+            col=1,
+        )
+
+    if run_a.flight.vertical_velocity_series:
+        ta_v, vza = _unpack_series(run_a.flight.vertical_velocity_series)
+        fig.add_trace(
+            go.Scatter(
+                x=ta_v,
+                y=vza,
+                mode="lines",
+                name=f"Vz — {label_a}",
+                line={"color": "#0284c7", "width": 2.0},
+                showlegend=False,
+            ),
+            row=2,
+            col=1,
+        )
+    if run_b.flight.vertical_velocity_series:
+        tb_v, vzb = _unpack_series(run_b.flight.vertical_velocity_series)
+        fig.add_trace(
+            go.Scatter(
+                x=tb_v,
+                y=vzb,
+                mode="lines",
+                name=f"Vz — {label_b}",
+                line={"color": "#ea580c", "width": 2.0, "dash": "dash"},
+                showlegend=False,
+            ),
+            row=2,
+            col=1,
+        )
+
+    fig.update_yaxes(title_text="Altitude AGL (m)", row=1, col=1)
+    fig.update_yaxes(title_text="Vz (m/s)", row=2, col=1)
+    fig.update_xaxes(title_text="Tempo (s)", row=2, col=1)
+    return _apply_standard_layout(
+        fig,
+        title="Comparação de Voo — Altitude AGL e Velocidade Vertical",
+        height=600,
+    )
+
+
 def build_all_panel_figures(
     result: SimulationResult | None,
     *,
     ballistics: BallisticsResult | None = None,
 ) -> dict[str, go.Figure]:
-    """Build all five Plotly telemetry figures for a SimulationResult/BallisticsResult pair."""
+    """Build all telemetry Plotly figures for a SimulationResult/BallisticsResult pair."""
     flight = result.flight if result is not None else None
     resolved_ballistics = (
         ballistics
@@ -661,15 +950,78 @@ def render_rocket_draw_panel(flight: FlightResult | None) -> ui.column:
         draw_b64 = flight.rocket_draw_png_b64 if flight is not None else None
         if draw_b64:
             ui.label("Diagrama RocketPy (.draw) — Foguete com Motor Montado").classes(
-                "text-sm font-semibold text-slate-700"
+                f"text-sm font-semibold {CLS_TEXT}"
             )
             ui.image(f"data:image/png;base64,{draw_b64}").classes(
-                "w-full max-w-5xl rounded border border-slate-200 bg-white"
+                f"w-full max-w-5xl rounded {CLS_CARD}"
             )
         else:
             ui.label(
                 "Execute uma simulação para gerar o diagrama (.draw) do foguete com o motor."
-            ).classes("text-sm text-slate-500 py-8")
+            ).classes(f"text-sm {CLS_TEXT_MUTED} py-8")
+    return panel
+
+
+def render_air_brakes_chart(flight: FlightResult | None) -> ui.column:
+    """Render Air Brakes KPI badges and dual-axis Plotly telemetry chart."""
+    panel = ui.column().classes("w-full gap-2")
+    with panel:
+        if flight is not None and flight.air_brake_time_s:
+            max_actual = max(flight.air_brake_actual_deployment, default=0.0)
+            max_force = flight.air_brake_max_normal_force_n
+            with ui.row().classes("w-full gap-3 flex-wrap"):
+                with ui.card().classes(f"p-3 {CLS_CARD_MUTED} gap-0 shadow-none"):
+                    ui.label("Abertura Máxima Real").classes(f"text-xs {CLS_TEXT_MUTED}")
+                    ui.label(f"{max_actual * 100.0:.1f} %").classes(
+                        "text-lg font-bold text-emerald-700"
+                    )
+                with ui.card().classes(f"p-3 {CLS_CARD_MUTED} gap-0 shadow-none"):
+                    ui.label("Força Normal Máx. nas Pás").classes(f"text-xs {CLS_TEXT_MUTED}")
+                    force_text = f"{max_force:.1f} N" if max_force is not None else "—"
+                    ui.label(force_text).classes(f"text-lg font-bold {CLS_TEXT}")
+                with ui.card().classes(f"p-3 {CLS_CARD_MUTED} gap-0 shadow-none"):
+                    ui.label("Amostras de Controle").classes(f"text-xs {CLS_TEXT_MUTED}")
+                    ui.label(str(len(flight.air_brake_time_s))).classes(
+                        f"text-lg font-bold {CLS_TEXT}"
+                    )
+        ui.plotly(build_air_brakes_figure(flight)).classes("w-full")
+    return panel
+
+
+def render_run_comparison_panel(
+    run_a: SimulationResult,
+    run_b: SimulationResult,
+) -> ui.column:
+    """Render 2-run Plotly trajectory/Vz overlay and delta metrics table."""
+    panel = ui.column().classes("w-full gap-3")
+    rows = build_run_comparison_rows(run_a, run_b)
+    label_a = _run_comparison_label(run_a)
+    label_b = _run_comparison_label(run_b)
+
+    def _fmt(val: float | None, unit: str, *, signed: bool = False) -> str:
+        if val is None:
+            return "—"
+        fmt = f"{val:+.2f}" if signed else f"{val:.2f}"
+        return f"{fmt} {unit}"
+
+    with panel:
+        ui.plotly(build_run_comparison_figure(run_a, run_b)).classes("w-full")
+        table_columns = [
+            {"name": "metric", "label": "Métrica", "field": "metric", "align": "left"},
+            {"name": "run_a", "label": label_a, "field": "run_a", "align": "right"},
+            {"name": "run_b", "label": label_b, "field": "run_b", "align": "right"},
+            {"name": "delta", "label": "Delta (B − A)", "field": "delta", "align": "right"},
+        ]
+        table_rows = [
+            {
+                "metric": row.label,
+                "run_a": _fmt(row.value_a, row.unit),
+                "run_b": _fmt(row.value_b, row.unit),
+                "delta": _fmt(row.delta, row.unit, signed=True),
+            }
+            for row in rows
+        ]
+        ui.table(columns=table_columns, rows=table_rows, row_key="metric").classes("w-full")
     return panel
 
 
@@ -678,13 +1030,14 @@ def render_telemetry_tabs(
     *,
     ballistics: BallisticsResult | None = None,
 ) -> ui.column:
-    """Render a 6-tab NiceGUI container hosting telemetry panels and rocket.draw()."""
+    """Render NiceGUI telemetry tabs, including Air Brakes when telemetry is present."""
     flight = result.flight if result is not None else None
     resolved_ballistics = (
         ballistics
         if ballistics is not None
         else (result.ballistics if result is not None else None)
     )
+    has_air_brakes = flight is not None and bool(flight.air_brake_time_s)
 
     container = ui.column().classes("w-full gap-2")
     with container:
@@ -694,6 +1047,7 @@ def render_telemetry_tabs(
             tab_stab = ui.tab("Estabilidade", icon="straighten")
             tab_aero = ui.tab("Aerodinâmica", icon="air")
             tab_prop = ui.tab("Propulsão", icon="local_fire_department")
+            tab_ab = ui.tab("Air Brakes", icon="compress") if has_air_brakes else None
             tab_draw = ui.tab("Foguete (.draw)", icon="rocket_launch")
 
         with ui.tab_panels(tabs, value=tab_traj).classes("w-full"):
@@ -707,22 +1061,31 @@ def render_telemetry_tabs(
                 render_aerodynamics_chart(flight)
             with ui.tab_panel(tab_prop):
                 render_propulsion_chart(flight, resolved_ballistics)
+            if tab_ab is not None:
+                with ui.tab_panel(tab_ab):
+                    render_air_brakes_chart(flight)
             with ui.tab_panel(tab_draw):
                 render_rocket_draw_panel(flight)
     return container
 
 
 __all__ = [
+    "ComparisonMetricRow",
     "build_aerodynamics_figure",
+    "build_air_brakes_figure",
     "build_all_panel_figures",
     "build_kinematics_figure",
     "build_propulsion_figure",
+    "build_run_comparison_figure",
+    "build_run_comparison_rows",
     "build_stability_figure",
     "build_trajectory_3d_figure",
     "render_aerodynamics_chart",
+    "render_air_brakes_chart",
     "render_kinematics_chart",
     "render_propulsion_chart",
     "render_rocket_draw_panel",
+    "render_run_comparison_panel",
     "render_stability_chart",
     "render_telemetry_tabs",
     "render_trajectory_3d_chart",

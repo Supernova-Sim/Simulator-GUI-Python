@@ -9,7 +9,9 @@ from pathlib import Path
 
 from hefesto.adapters.aerodynamics import parse_rasaero_csv_file, parse_rasaero_csv_text
 from hefesto.domain import (
+    AirBrakePlacementReport,
     AssetCategory,
+    BarrowmanStabilityEstimate,
     CasingResizeResult,
     CasingScalingMode,
     DragCurveSpec,
@@ -20,6 +22,7 @@ from hefesto.domain import (
     MassMode,
     MotorCasingSpec,
     MotorSpec,
+    RocketBlueprintGeometry,
     RocketComponent,
     RocketPreset,
     RocketSpec,
@@ -31,7 +34,10 @@ from hefesto.physics import (
     GEOMETRY_TOLERANCE_M,
     ComponentMassProperties,
     StructureSummary,
+    analyze_air_brake_placement,
+    build_rocket_blueprint_geometry,
     compute_analytical_drag_curves,
+    compute_barrowman_cp,
     compute_casing_shell_mass_kg,
     compute_minimum_casing_wall_thickness_m,
     derive_rocket_structure,
@@ -433,6 +439,7 @@ def build_rocket_spec(
         motor=resolved_motor,
         drag_source=preset.drag_source,
         surface_finish=preset.surface_finish,
+        air_brakes=preset.air_brakes,
     )
     if rocket.drag_source == "analytical":
         return with_analytical_drag(rocket)
@@ -613,15 +620,61 @@ def rocket_preset_from_spec(
         drag_source=rocket.drag_source,
         surface_finish=rocket.surface_finish,
         drag_table=resolved_drag_table,
+        air_brakes=rocket.air_brakes,
+    )
+
+
+def build_working_rocket_blueprint(
+    rocket: RocketSpec,
+    motor: MotorSpec | None = None,
+    *,
+    air_brake_deployment: float | None = None,
+    air_brake_preview_deployment: float = 0.65,
+    cp_axial_m: float | None = None,
+) -> RocketBlueprintGeometry:
+    """Build 2D parametric blueprint geometry for the working rocket without RocketPy."""
+    return build_rocket_blueprint_geometry(
+        rocket,
+        motor=motor,
+        air_brake_deployment=air_brake_deployment,
+        air_brake_preview_deployment=air_brake_preview_deployment,
+        cp_axial_m=cp_axial_m,
+    )
+
+
+def compute_working_rocket_stability(
+    rocket: RocketSpec,
+    motor: MotorSpec | None = None,
+) -> BarrowmanStabilityEstimate:
+    """Compute live subsonic Barrowman CP and dry/loaded static margins for the working rocket."""
+    return compute_barrowman_cp(rocket, motor=motor)
+
+
+def analyze_working_air_brake_placement(
+    rocket: RocketSpec,
+    motor: MotorSpec | None = None,
+    *,
+    candidate_position_m: float | None = None,
+    extra_exclusions: tuple[tuple[str, float, float], ...] = (),
+) -> AirBrakePlacementReport:
+    """Analyze burnout-CG air-brake axial placement, exclusion zones, and free bays."""
+    return analyze_air_brake_placement(
+        rocket,
+        motor=motor,
+        candidate_position_m=candidate_position_m,
+        extra_exclusions=extra_exclusions,
     )
 
 
 __all__ = [
     "CASING_MATERIAL_DENSITY_PRESETS",
     "CASING_MATERIAL_LABELS",
+    "analyze_working_air_brake_placement",
     "auto_size_rocket_motor_casing",
     "build_rocket_spec",
+    "build_working_rocket_blueprint",
     "calculate_rocket_dry_mass_kg",
+    "compute_working_rocket_stability",
     "estimate_motor_casing_fixed_hardware_mass_kg",
     "import_rasaero_drag_csv",
     "interpolate_drag_curve",

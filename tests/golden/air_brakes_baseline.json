@@ -1,0 +1,63 @@
+{
+  "schema_version": 1,
+  "description": "Deterministic 6-DOF ISA flight golden baseline with analytical AirBrakes and ConstantDeploymentStrategy(0.5) after burnout.",
+  "inputs": {
+    "rocket_id": "hefesto_v1",
+    "motor_id": "medusa_knsb_a",
+    "site_id": "irec_oper",
+    "atmosphere": {
+      "type": "isa",
+      "elevation_m": 1401.0,
+      "base_temperature_k": 288.15,
+      "base_pressure_pa": 85500.0,
+      "wind_speed_ms": 0.0,
+      "wind_direction_deg": 0.0
+    },
+    "launch": {
+      "inclination_deg": 88.0,
+      "heading_deg": 90.0,
+      "rail_length_m": 6.0,
+      "terminate_on_apogee": true
+    },
+    "air_brakes_hardware": {
+      "name": "HefestoAirBrakes",
+      "reference_area_m2": 0.012,
+      "override_rocket_drag": false,
+      "drag_model": {
+        "kind": "analytical",
+        "cd_max": 1.28,
+        "compressibility_factor": 0.15
+      },
+      "actuator": {
+        "max_rate_per_s": 2.0,
+        "dead_time_s": 0.05,
+        "clamp": true
+      }
+    },
+    "air_brakes_control": {
+      "enabled": true,
+      "sampling_rate_hz": 20.0,
+      "time_overshoot": true,
+      "deploy_after_burnout_s": 0.5,
+      "max_deploy_mach": 0.85,
+      "min_deploy_altitude_m": 0.0,
+      "strategy": {
+        "kind": "constant",
+        "deployment_level": 0.5
+      }
+    }
+  },
+  "metrics": {
+    "apogee_agl_m": 3002.866,
+    "apogee_time_s": 23.5716,
+    "max_mach": 0.9053,
+    "air_brake_max_normal_force_n": 312.304,
+    "telemetry_sample_count": 470
+  },
+  "tolerances": {
+    "apogee_agl_m": 1.0,
+    "apogee_time_s": 0.05,
+    "max_mach": 0.005,
+    "air_brake_max_normal_force_n": 1.0
+  }
+}

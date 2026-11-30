@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator, model_validator
 
 from hefesto.domain._validators import (
     require_burn_time,
@@ -18,6 +18,7 @@ from hefesto.domain.mission import AssetEntry, SimulationConfig
 from hefesto.domain.motor import GrainSpec, MotorCasingSpec, MotorOverride, NozzleSpec
 from hefesto.domain.rocket import FinGeometryMode, MassMode
 from hefesto.domain.safety import SafetyLimits, SafetyReport
+from hefesto.domain.trace import CalculationTrace
 
 
 def _validate_optional_series(
@@ -132,6 +133,9 @@ class FlightResult(BaseModel):
     rail_exit_velocity_ms: float = Field(ge=0.0)
     min_static_margin_calibers: float
     max_static_margin_calibers: float | None = None
+    dry_center_of_mass_m: float | None = None
+    dry_static_margin_calibers: float | None = None
+    loaded_static_margin_calibers: float | None = None
     total_impulse_ns: float = Field(ge=0.0)
     dry_mass_kg: float = Field(gt=0.0)
     landing_velocity_ms: float | None = Field(default=None, ge=0.0)
@@ -161,6 +165,11 @@ class FlightResult(BaseModel):
     power_off_drag_curve: tuple[tuple[float, float], ...] = ()
     power_on_drag_curve: tuple[tuple[float, float], ...] = ()
     thrust_series: tuple[tuple[float, float], ...] = ()
+    air_brake_time_s: tuple[float, ...] = ()
+    air_brake_commanded_deployment: tuple[float, ...] = ()
+    air_brake_actual_deployment: tuple[float, ...] = ()
+    air_brake_cd: tuple[float, ...] = ()
+    air_brake_max_normal_force_n: float | None = Field(default=None, ge=0.0)
     rocket_draw_png_b64: str | None = None
 
     @field_validator(
@@ -201,6 +210,24 @@ class FlightResult(BaseModel):
             min_y=0.0,
             strict_x=True,
         )
+
+    @model_validator(mode="after")
+    def _validate_air_brake_telemetry_lengths(self) -> FlightResult:
+        lengths = {
+            len(self.air_brake_time_s),
+            len(self.air_brake_commanded_deployment),
+            len(self.air_brake_actual_deployment),
+            len(self.air_brake_cd),
+        }
+        if len(lengths) > 1:
+            raise ValueError(
+                "Air brake telemetry tuples must have identical lengths, got "
+                f"time={len(self.air_brake_time_s)}, "
+                f"commanded={len(self.air_brake_commanded_deployment)}, "
+                f"actual={len(self.air_brake_actual_deployment)}, "
+                f"cd={len(self.air_brake_cd)}"
+            )
+        return self
 
 
 class RunSummary(BaseModel):
@@ -244,6 +271,7 @@ class SimulationResult(BaseModel):
     ballistics: BallisticsResult | None = None
     safety: SafetyReport | None = None
     executed_config: SimulationConfig | None = None
+    calculation_trace: CalculationTrace | None = None
 
     @field_validator("run_id", "mission_name", "motor_name")
     @classmethod
@@ -436,6 +464,9 @@ class ExecutionAuditReport(BaseModel):
     applied_overrides: tuple[AppliedOverrideAudit, ...] = ()
     effective_grains: tuple[GrainSpec, ...] = ()
     motor_summary: MotorPhysicalSummary | None = None
+    dry_center_of_mass_m: float | None = None
+    dry_static_margin_calibers: float | None = None
+    loaded_static_margin_calibers: float | None = None
     rocket_name: str
     rocket_preset_id: str | None = None
     rocket_modified_in_session: bool = False

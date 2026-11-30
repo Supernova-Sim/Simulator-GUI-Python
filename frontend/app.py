@@ -6,6 +6,7 @@ import os
 
 from nicegui import ui
 
+from frontend.components import render_debug_drawer
 from frontend.pages import (
     render_assets_page,
     render_config_page,
@@ -13,12 +14,20 @@ from frontend.pages import (
     render_simulation_page,
 )
 from frontend.state import AppState, get_client_state
+from frontend.theme import CLS_PAGE, install_theme
 
 _APP_TITLE = "Hefesto V1 — Simulação 6-DOF"
 
 
 def build_app_shell(state: AppState) -> None:
-    """Render the shared header navigation and client-side ui.sub_pages router."""
+    """Render the shared header navigation, Run & Debug drawer, and ui.sub_pages router."""
+    install_theme()
+    debug_drawer = render_debug_drawer(state)
+
+    def _toggle_debug_drawer() -> None:
+        is_open = state.run_state.toggle_debug_drawer()
+        debug_drawer.set_value(is_open)
+
     with ui.header().classes("bg-slate-900 text-white px-4 py-2 items-center justify-between"):
         with ui.row().classes("items-center gap-3"):
             ui.icon("rocket_launch").classes("text-2xl text-sky-400")
@@ -45,6 +54,11 @@ def build_app_shell(state: AppState) -> None:
                 icon="history",
                 on_click=lambda: ui.navigate.to("/history"),
             ).props("flat color=white")
+            ui.button(
+                "Run & Debug",
+                icon="bug_report",
+                on_click=_toggle_debug_drawer,
+            ).props("outline dense color=purple-3")
 
     ui.sub_pages(
         {
@@ -53,7 +67,7 @@ def build_app_shell(state: AppState) -> None:
             "/assets": lambda: render_assets_page(state),
             "/history": lambda: render_history_page(state),
         }
-    ).classes("w-full max-w-7xl mx-auto p-4")
+    ).classes(f"w-full max-w-screen-2xl mx-auto px-4 py-3 {CLS_PAGE}")
 
 
 def register_pages(repo_root: str | None = None) -> None:

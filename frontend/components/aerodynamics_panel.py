@@ -9,6 +9,17 @@ import plotly.graph_objects as go
 from nicegui import ui
 from nicegui.events import UploadEventArguments
 
+from frontend.theme import (
+    CLS_BANNER_WARN,
+    CLS_CARD,
+    CLS_CARD_MUTED,
+    CLS_EXPANSION,
+    CLS_TEXT,
+    CLS_TEXT_MUTED,
+    DEFAULT_THEME_MODE,
+    ThemeMode,
+    get_plotly_theme,
+)
 from hefesto.domain import DragCurveTable, DragSource, RocketSpec, SurfaceFinish
 from hefesto.services import interpolate_drag_curve
 
@@ -96,8 +107,10 @@ def build_drag_curve_figure(
     *,
     max_mach: float = DEFAULT_CHART_MAX_MACH,
     title: str = "Curvas de Arrasto Cd × Mach",
+    theme_mode: ThemeMode = DEFAULT_THEME_MODE,
 ) -> go.Figure:
     """Plot the power-off/power-on Cd(Mach) pair clipped to max_mach."""
+    palette = get_plotly_theme(theme_mode)
     mach, power_off, power_on = _slice_curve(table, max_mach)
     fig = go.Figure()
     if mach:
@@ -135,11 +148,14 @@ def build_drag_curve_figure(
             x=0.5,
             y=0.5,
             showarrow=False,
-            font={"size": 13, "color": "#64748b"},
+            font={"size": 13, "color": palette.empty_text_color},
         )
     fig.update_layout(
         title={"text": title, "x": 0.02, "xanchor": "left"},
-        template="plotly_white",
+        template=palette.template,
+        paper_bgcolor=palette.paper_bgcolor,
+        plot_bgcolor=palette.plot_bgcolor,
+        font={"color": palette.font_color},
         height=430,
         hovermode="x unified",
         legend={
@@ -167,10 +183,10 @@ def render_aerodynamics_panel(
 ) -> None:
     """Render the multi-source aerodynamics controls, Cd badges, and live chart."""
     rocket = view.rocket
-    with ui.card().classes("w-full p-4 shadow-sm"):
+    with ui.card().classes(f"w-full p-4 shadow-sm {CLS_CARD}"):
         with ui.row().classes("w-full items-center justify-between flex-wrap gap-2 mb-3"):
             ui.label("Seção D — Aerodinâmica Multi-Fonte (Cd × Mach)").classes(
-                "text-base font-semibold text-slate-800"
+                f"text-base font-semibold {CLS_TEXT}"
             )
             with ui.row().classes("items-center gap-2"):
                 ui.badge(f"drag_source: {rocket.drag_source}", color="primary")
@@ -195,21 +211,23 @@ def render_aerodynamics_panel(
                 "A opção 'Simulação .ork Importada' fica indisponível porque este foguete não "
                 "tem curva Cd extraída de <flightdata>."
             )
-            with ui.row().classes("w-full items-center gap-2 text-xs text-amber-900"):
-                ui.icon("info").classes("text-sm text-amber-700").tooltip(
+            with ui.row().classes(
+                f"w-full items-center gap-2 text-xs p-2 rounded {CLS_BANNER_WARN}"
+            ):
+                ui.icon("info").classes("text-sm").tooltip(
                     "Importe um .ork com dados de voo para habilitar drag_source='ork_sim'."
                 )
                 ui.label(
                     "Simulação .ork Importada indisponível: nenhuma curva <flightdata> neste "
                     "foguete."
-                ).classes("text-xs text-amber-900")
+                ).classes("text-xs")
 
         ui.separator().classes("my-3")
         with ui.expansion(
             "Importar CSV do RASAero II",
             icon="upload_file",
             value=rocket.drag_source == "rasaero_csv",
-        ).classes("w-full border border-slate-200 rounded"):
+        ).classes(f"w-full {CLS_EXPANSION}"):
             with ui.column().classes("w-full gap-2 p-2"):
 
                 async def _handle_upload(event: UploadEventArguments) -> None:
@@ -225,17 +243,17 @@ def render_aerodynamics_panel(
                 ).props('accept=".csv"').classes("w-full")
                 if view.rasaero_filename is not None:
                     ui.label(f"Arquivo carregado: {view.rasaero_filename}").classes(
-                        "text-xs text-slate-700"
+                        f"text-xs {CLS_TEXT}"
                     )
                 else:
                     ui.label("Nenhum CSV do RASAero II importado nesta sessão.").classes(
-                        "text-xs text-slate-500"
+                        f"text-xs {CLS_TEXT_MUTED}"
                     )
                 if view.rasaero_mach_range is not None:
                     mach_min, mach_max = view.rasaero_mach_range
                     ui.label(
                         f"Faixa de Mach importada: {mach_min:g} – {mach_max:g}"
-                    ).classes("text-xs text-slate-600")
+                    ).classes(f"text-xs {CLS_TEXT_MUTED}")
                 if len(view.rasaero_alpha_options) > 1:
                     ui.select(
                         options={
@@ -248,23 +266,19 @@ def render_aerodynamics_panel(
 
         ui.separator().classes("my-3")
         with ui.row().classes("w-full items-center justify-between flex-wrap gap-2 mb-1"):
-            ui.label("Resumo Numérico de Cd (-)").classes(
-                "text-sm font-semibold text-slate-700"
-            )
-            ui.label(f"Fonte ativa: {view.table.source}").classes("text-xs text-slate-500")
+            ui.label("Resumo Numérico de Cd (-)").classes(f"text-sm font-semibold {CLS_TEXT}")
+            ui.label(f"Fonte ativa: {view.table.source}").classes(f"text-xs {CLS_TEXT_MUTED}")
         with ui.grid(columns=3).classes("w-full gap-2 grid-cols-1 sm:grid-cols-3"):
             for row in build_drag_summary_rows(view.table):
-                with ui.card().classes("p-3 bg-slate-50 border border-slate-200 gap-1"):
-                    ui.label(f"Mach {row.mach:g}").classes("text-xs text-slate-500")
+                with ui.card().classes(f"p-3 {CLS_CARD_MUTED} shadow-none gap-1"):
+                    ui.label(f"Mach {row.mach:g}").classes(f"text-xs {CLS_TEXT_MUTED}")
                     with ui.row().classes("items-center gap-2 flex-wrap"):
                         ui.badge(f"Power-Off {row.cd_power_off:.4f}", color="primary")
                         ui.badge(f"Power-On {row.cd_power_on:.4f}", color="warning")
 
         ui.separator().classes("my-3")
         with ui.row().classes("w-full items-center justify-between flex-wrap gap-2"):
-            ui.label("Curvas Cd(Mach) ao Vivo").classes(
-                "text-sm font-semibold text-slate-700"
-            )
+            ui.label("Curvas Cd(Mach) ao Vivo").classes(f"text-sm font-semibold {CLS_TEXT}")
             if view.table.mach[-1] > DEFAULT_CHART_MAX_MACH:
                 ui.switch(
                     "Ver até Mach 3.0 (dados supersônicos)",
