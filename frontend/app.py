@@ -14,12 +14,14 @@ from frontend.pages import (
     render_simulation_page,
 )
 from frontend.state import AppState, get_client_state
+from frontend.theme import CLS_PAGE, install_theme
 
 _APP_TITLE = "Hefesto V1 — Simulação 6-DOF"
 
 
 def build_app_shell(state: AppState) -> None:
     """Render the shared header navigation, Run & Debug drawer, and ui.sub_pages router."""
+    install_theme()
     debug_drawer = render_debug_drawer(state)
 
     def _toggle_debug_drawer() -> None:
@@ -65,7 +67,7 @@ def build_app_shell(state: AppState) -> None:
             "/assets": lambda: render_assets_page(state),
             "/history": lambda: render_history_page(state),
         }
-    ).classes("w-full max-w-7xl mx-auto p-4")
+    ).classes(f"w-full max-w-screen-2xl mx-auto px-4 py-3 {CLS_PAGE}")
 
 
 def register_pages(repo_root: str | None = None) -> None:

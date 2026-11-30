@@ -392,3 +392,119 @@ def test_target_apogee_controller_response_deadband_anti_windup_and_retract() ->
     )
     assert out_desc.commanded_deployment == 0.0
     assert out_desc.actual_deployment == 0.0
+
+
+@pytest.mark.parametrize(
+    ("t_query", "expected"),
+    [
+        (-5.0, 0.1),
+        (0.0, 0.1),
+        (2.0, 0.1),
+        (4.0, 0.5),
+        (6.0, 0.9),
+        (10.0, 0.3),
+        (99.0, 0.3),
+    ],
+)
+def test_scheduled_deployment_boundaries_and_exact_nodes(t_query: float, expected: float) -> None:
+    points = ((2.0, 0.1), (6.0, 0.9), (10.0, 0.3))
+    assert evaluate_scheduled_deployment(t_query, points) == pytest.approx(expected)
+
+
+@pytest.mark.parametrize(
+    "bad_points",
+    [
+        ((2.0, 0.1), (2.0, 0.5)),  # duplicate time
+        ((5.0, 0.1), (3.0, 0.5)),  # decreasing time
+    ],
+)
+def test_scheduled_strategy_rejects_duplicate_or_decreasing_times(
+    bad_points: tuple[tuple[float, float], ...],
+) -> None:
+    with pytest.raises(ValueError, match="strictly increase"):
+        ScheduledDeploymentStrategy(points=bad_points)
+
+
+def test_target_apogee_adverse_dead_time_pid_anti_windup_and_descent_modes() -> None:
+    # 1. Prolonged saturation with ki > 0 + dead_time_s > 0 + PID (kd > 0) + deadband=0.0.
+    control = AirBrakeControlSpec(
+        enabled=True,
+        deploy_after_burnout_s=0.0,
+        max_deploy_mach=0.95,
+        min_deploy_altitude_m=0.0,
+        strategy=TargetApogeeStrategy(
+            target_apogee_m=1000.0,
+            kp=0.01,
+            ki=0.05,
+            kd=0.002,
+            deadband_m=0.0,
+            integral_limit=1.0,
+            retract_on_descent=False,
+        ),
+    )
+    actuator = AirBrakeActuatorSpec(max_rate_per_s=5.0, dead_time_s=0.15, clamp=True)
+    ctrl = DeterministicAirBrakeController(
+        control,
+        actuator,
+        burnout_time_s=0.0,
+        dry_mass_kg=20.0,
+        rocket_reference_area_m2=0.02,
+        base_cd_curve=((0.0, 0.0), (1.0, 0.0)),
+    )
+
+    # Prolonged high error (~500 m overshoot) for 20 steps: integral must NOT wind up.
+    actual = 0.0
+    t = 0.0
+    for idx in range(20):
+        dt = 0.05 if idx % 2 == 0 else 0.025  # variable dt_s
+        out = ctrl.step(
+            AirBrakeStepInput(
+                time_s=t,
+                dt_s=dt,
+                altitude_agl_m=1000.0,
+                speed_m_s=100.0,
+                mach=0.3,
+                current_deployment=actual,
+                vertical_speed_m_s=100.0,
+                air_density_kg_m3=1.225,
+            )
+        )
+        if t < 0.15 - 1e-9:
+            assert out.actual_deployment == pytest.approx(0.0)
+        actual = out.actual_deployment
+        t += dt
+    assert actual > 0.5
+    assert ctrl._integral_error == pytest.approx(0.0)
+
+    # Error flips negative (-50 m): without windup, command drops immediately to 0.0.
+    out_flip = ctrl.step(
+        AirBrakeStepInput(
+            time_s=t,
+            dt_s=1e-6,  # tiny dt_s must remain finite
+            altitude_agl_m=950.0,
+            speed_m_s=0.0,
+            mach=0.01,
+            current_deployment=actual,
+            vertical_speed_m_s=0.0,
+            air_density_kg_m3=1.225,
+        )
+    )
+    assert math.isfinite(out_flip.commanded_deployment)
+    assert out_flip.commanded_deployment == pytest.approx(0.0)
+
+    # Zero dt_s also stays finite and safe.
+    out_zero_dt = ctrl.step(
+        AirBrakeStepInput(
+            time_s=t,
+            dt_s=0.0,
+            altitude_agl_m=1200.0,
+            speed_m_s=10.0,
+            mach=0.03,
+            current_deployment=actual,
+            vertical_speed_m_s=-10.0,
+            air_density_kg_m3=1.225,
+        )
+    )
+    # retract_on_descent=False with alt=1200 > target=1000 keeps commanding deployment > 0.
+    assert out_zero_dt.commanded_deployment > 0.0
+    assert math.isfinite(out_zero_dt.actual_deployment)

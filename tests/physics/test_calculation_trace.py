@@ -12,6 +12,7 @@ from hefesto.domain import (
     TraceCollector,
 )
 from hefesto.physics import (
+    build_rocket_blueprint_geometry,
     compute_analytical_drag_curves,
     compute_center_of_mass_m,
     compute_steiner_inertia_kg_m2,
@@ -22,7 +23,7 @@ from hefesto.physics import (
     sample_flight_state_at_time,
     validate_grain_casing_fit,
 )
-from hefesto.services import load_rocket_spec
+from hefesto.services import build_static_calculation_trace, load_rocket_spec
 
 
 def _synthetic_flight() -> FlightResult:
@@ -177,3 +178,164 @@ def test_sample_flight_state_at_time_interpolates_clamps_and_handles_empty() -> 
     assert math.isfinite(snap.altitude_agl_m)
     assert snap.mach is None
     assert snap.air_brake_actual is None
+
+
+@pytest.mark.parametrize("bad_time", [math.nan, math.inf, -math.inf, True])
+def test_sample_flight_state_rejects_non_finite_and_bool(bad_time: float) -> None:
+    flight = _synthetic_flight()
+    with pytest.raises(ValueError, match="finite"):
+        sample_flight_state_at_time(flight, bad_time)
+
+
+def test_sample_flight_state_single_point_duplicates_and_misaligned_air_brakes() -> None:
+    # Single-point series + duplicate timestamps + air brake telemetry on a narrower time window.
+    flight = FlightResult(
+        apogee_agl_m=900.0,
+        apogee_msl_m=1200.0,
+        apogee_time_s=12.0,
+        flight_time_s=30.0,
+        max_speed_ms=180.0,
+        max_mach=0.55,
+        rail_exit_velocity_ms=22.0,
+        min_static_margin_calibers=1.9,
+        total_impulse_ns=4000.0,
+        dry_mass_kg=10.0,
+        altitude_agl_series=((0.0, 0.0), (5.0, 400.0), (5.0, 420.0), (20.0, 900.0)),
+        vertical_velocity_series=((10.0, 50.0),),  # single point
+        speed_series=((0.0, 0.0), (20.0, 10.0)),
+        air_brake_time_s=(6.0, 12.0),  # starts after launch, ends before flight_time_s
+        air_brake_commanded_deployment=(0.2, 0.8),
+        air_brake_actual_deployment=(0.1, 0.7),
+        air_brake_cd=(0.15, 0.85),
+    )
+
+    # Duplicate timestamp at t=5.0 must not divide by zero.
+    at_dup = sample_flight_state_at_time(flight, 5.0)
+    assert math.isfinite(at_dup.altitude_agl_m)
+    assert at_dup.vertical_speed_m_s == pytest.approx(50.0)
+    # Before air brake window -> clamped to first air brake sample.
+    assert at_dup.air_brake_actual == pytest.approx(0.1)
+
+    # Mid air brake window -> interpolated.
+    at_mid = sample_flight_state_at_time(flight, 9.0)
+    assert at_mid.air_brake_actual == pytest.approx(0.4)
+    assert at_mid.air_brake_cd == pytest.approx(0.5)
+
+    # After air brake window & beyond flight bounds -> clamped cleanly.
+    at_end = sample_flight_state_at_time(flight, 1e6)
+    assert at_end.time_s == pytest.approx(20.0)
+    assert at_end.air_brake_actual == pytest.approx(0.7)
+    at_neg = sample_flight_state_at_time(flight, -10.0)
+    assert at_neg.time_s == pytest.approx(0.0)
+
+
+def test_trace_collector_partial_error_and_blueprint_component_id_integrity() -> None:
+    # 1. Unclosed stage in TraceCollector still builds valid CalculationTrace.
+    collector = TraceCollector(mode="simulation")
+    collector.begin_stage("inputs")
+    collector.record_step(
+        step_id="inputs.partial",
+        label="Partial",
+        symbol="p",
+        formula="p = 1",
+        substituted="1",
+        value=1.0,
+        unit="",
+        source_ref="test",
+    )
+    partial_trace = collector.build()
+    assert len(partial_trace.stages) == 1
+    assert partial_trace.stages[0].stage_id == "inputs"
+    assert partial_trace.stages[0].duration_ms >= 0.0
+
+    # 2. GeometryValidationError in static trace closes stage with fail + watchpoint.
+    rocket = load_rocket_spec("hefesto_v1")
+    oversized_grain = rocket.motor.grains[0].model_copy(
+        update={"outer_radius_m": rocket.motor.casing.inner_radius_m + 0.02}
+    )
+    bad_motor = rocket.motor.model_copy(update={"grains": (oversized_grain,)})
+    err_trace = build_static_calculation_trace(rocket, motor=bad_motor)
+    stage_map = {st.stage_id: st for st in err_trace.stages}
+    assert len(err_trace.stages) == 6
+    assert stage_map["motor_geometry"].status == "fail"
+    assert any(wp.watchpoint_id == "wp.motor_geometry_fit" for wp in err_trace.watchpoints)
+
+    # 3. Every component_id emitted in structure_inertia exists in RocketBlueprintGeometry.shapes.
+    good_trace = build_static_calculation_trace(rocket, motor=rocket.motor)
+    blueprint = build_rocket_blueprint_geometry(rocket, motor=rocket.motor)
+    blueprint_ids = {shape.component_id for shape in blueprint.shapes}
+    struct_stage = next(st for st in good_trace.stages if st.stage_id == "structure_inertia")
+    emitted_ids = [
+        step.component_id for step in struct_stage.steps if step.component_id is not None
+    ]
+    assert emitted_ids, "Expected structure_inertia steps to emit Blueprint component_ids"
+    assert set(emitted_ids).issubset(blueprint_ids)
+
+
+@pytest.mark.parametrize(
+    ("pressure_pa", "expected_status"),
+    [
+        (4.99e6, "ok"),
+        (5.01e6, "fail"),
+    ],
+)
+def test_safety_trace_exact_threshold_boundaries(
+    pressure_pa: float,
+    expected_status: str,
+) -> None:
+    rocket = load_rocket_spec("hefesto_v1")
+    motor = rocket.motor
+    limits = SafetyLimits(max_chamber_pressure_pa=5.0e6)
+    collector = TraceCollector(mode="simulation")
+    evaluate_safety_metrics(
+        peak_chamber_pressure_pa=pressure_pa,
+        peak_kn=200.0,
+        peak_mass_flux_kg_m2_s=400.0,
+        grains=motor.grains,
+        throat_radius_m=motor.nozzle.throat_radius_m,
+        casing=motor.casing,
+        limits=limits,
+        trace=collector,
+    )
+    trace = collector.build()
+    p_step = next(
+        s
+        for st in trace.stages
+        for s in st.steps
+        if s.step_id == "safety.motor.peak_chamber_pressure_pa"
+    )
+    assert p_step.status == expected_status
+
+
+@pytest.mark.parametrize(
+    ("static_margin_cal", "expected_status"),
+    [
+        (0.99, "fail"),
+        (1.01, "warn"),
+        (1.49, "warn"),
+        (1.51, "ok"),
+        (3.49, "ok"),
+        (3.51, "warn"),
+    ],
+)
+def test_flight_safety_trace_exact_static_margin_boundaries(
+    static_margin_cal: float,
+    expected_status: str,
+) -> None:
+    rocket = load_rocket_spec("hefesto_v1")
+    flight = _synthetic_flight().model_copy(
+        update={
+            "out_of_rail_static_margin_calibers": static_margin_cal,
+            "min_static_margin_calibers": static_margin_cal,
+        }
+    )
+    collector = TraceCollector(mode="simulation")
+    evaluate_flight_safety(flight, rocket=rocket, motor=rocket.motor, trace=collector)
+    trace = collector.build()
+    sm_step = next(
+        s
+        for st in trace.stages
+        for s in st.steps
+        if s.step_id == "safety.flight.static_margin"
+    )
+    assert sm_step.status == expected_status

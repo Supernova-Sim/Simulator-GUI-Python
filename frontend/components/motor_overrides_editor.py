@@ -10,6 +10,7 @@ from nicegui import context, ui
 from pydantic import ValidationError
 
 from frontend.state.topics import StateTopic
+from frontend.theme import CLS_CARD_MUTED, CLS_TEXT, CLS_TEXT_MUTED
 from hefesto.domain import MotorOverride, MotorOverrideOption
 
 if TYPE_CHECKING:
@@ -171,16 +172,15 @@ def render_motor_overrides_editor(
         @ui.refreshable
         def _render_list() -> None:
             if not state.motor_overrides:
-                ui.label("Nenhum override de motor ativo.").classes("text-xs text-slate-500")
+                ui.label("Nenhum override de motor ativo.").classes(f"text-xs {CLS_TEXT_MUTED}")
                 return
             with ui.column().classes("w-full gap-1"):
                 for idx, override in enumerate(state.motor_overrides):
                     with ui.row().classes(
-                        "w-full items-center justify-between bg-slate-50 border "
-                        "border-slate-200 rounded px-2 py-1"
+                        f"w-full items-center justify-between {CLS_CARD_MUTED} rounded px-2 py-1"
                     ):
                         ui.label(format_override_label(override, options_by_path)).classes(
-                            "text-xs font-mono text-slate-800"
+                            f"text-xs font-mono {CLS_TEXT}"
                         )
                         with ui.row().classes("items-center gap-1"):
                             def _edit(target: MotorOverride = override) -> None:

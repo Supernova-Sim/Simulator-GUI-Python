@@ -61,11 +61,24 @@ def validate_air_brake_drag_table(
     if not any(math.isclose(level, 1.0, abs_tol=_GRID_BOUNDARY_TOL) for level in deploy_levels):
         raise ValueError("Air brake drag table must include deployment_level = 1.0")
 
-    for level, mach_values in mach_by_deploy.items():
+    expected_machs: list[float] | None = None
+    for level in deploy_levels:
+        mach_values = sorted(mach_by_deploy[level])
         if len(mach_values) < 2:
             raise ValueError(
                 f"Air brake drag table deployment_level={level} requires at least 2 Mach points, "
                 f"got {len(mach_values)}"
+            )
+        if expected_machs is None:
+            expected_machs = mach_values
+        elif len(mach_values) != len(expected_machs) or not all(
+            math.isclose(m_cur, m_exp, abs_tol=_GRID_BOUNDARY_TOL)
+            for m_cur, m_exp in zip(mach_values, expected_machs, strict=True)
+        ):
+            raise ValueError(
+                "Air brake drag table must form a complete rectangular (deployment_level, mach) "
+                f"grid: deployment_level={level} has Mach points {mach_values!r}, "
+                f"expected {expected_machs!r}"
             )
 
     return points

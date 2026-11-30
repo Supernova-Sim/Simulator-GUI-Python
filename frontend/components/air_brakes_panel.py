@@ -10,6 +10,7 @@ from nicegui.events import UploadEventArguments
 from pydantic import ValidationError
 
 from frontend.state.topics import StateTopic
+from frontend.theme import CLS_BANNER_WARN, CLS_CARD, CLS_TEXT, CLS_TEXT_MUTED
 
 if TYPE_CHECKING:
     from frontend.state import AppState
@@ -194,10 +195,10 @@ def render_air_brakes_panel(state: AppState) -> ui.column:
         # ------------------------------------------------------------------
         # 1. Hardware (Rocket)
         # ------------------------------------------------------------------
-        with ui.card().classes("w-full p-4 shadow-sm border border-slate-200"):
+        with ui.card().classes(f"w-full p-4 shadow-sm {CLS_CARD}"):
             with ui.row().classes("w-full items-center justify-between flex-wrap gap-2 mb-2"):
                 ui.label("Hardware de Air Brakes (no Foguete)").classes(
-                    "text-base font-semibold text-slate-800"
+                    f"text-base font-semibold {CLS_TEXT}"
                 )
                 ui.badge(
                     "Instalado" if hardware is not None else "Removido",
@@ -343,7 +344,7 @@ def render_air_brakes_panel(state: AppState) -> ui.column:
                             ui.label(
                                 f"Tabela em memória ativa ({point_count} pontos). "
                                 "Envie um .csv 3D para substituir."
-                            ).classes("text-xs text-slate-600")
+                            ).classes(f"text-xs {CLS_TEXT_MUTED}")
 
                 def _apply_hardware() -> None:
                     try:
@@ -386,10 +387,10 @@ def render_air_brakes_panel(state: AppState) -> ui.column:
         # ------------------------------------------------------------------
         # 2. Control (Mission)
         # ------------------------------------------------------------------
-        with ui.card().classes("w-full p-4 shadow-sm border border-slate-200"):
+        with ui.card().classes(f"w-full p-4 shadow-sm {CLS_CARD}"):
             with ui.row().classes("w-full items-center justify-between flex-wrap gap-2 mb-2"):
                 ui.label("Controle de Air Brakes (na Missão)").classes(
-                    "text-base font-semibold text-slate-800"
+                    f"text-base font-semibold {CLS_TEXT}"
                 )
                 ui.badge(
                     f"Ativo ({control.strategy.kind})" if control.enabled else "Desativado",
@@ -408,14 +409,13 @@ def render_air_brakes_panel(state: AppState) -> ui.column:
 
             if control.enabled and hardware is None:
                 with ui.row().classes(
-                    "w-full items-center gap-2 mt-2 p-2 rounded bg-amber-50 "
-                    "border border-amber-300"
+                    f"w-full items-center gap-2 mt-2 p-2 rounded {CLS_BANNER_WARN}"
                 ):
-                    ui.icon("warning_amber").classes("text-amber-700")
+                    ui.icon("warning_amber")
                     ui.label(
                         "Controle ativado sem hardware instalado no foguete: "
                         "instale o Air Brake acima antes de simular."
-                    ).classes("text-xs text-amber-900 font-medium")
+                    ).classes("text-xs font-medium")
 
             if control.enabled:
                 with ui.grid(columns=4).classes(

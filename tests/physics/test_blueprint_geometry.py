@@ -163,3 +163,72 @@ def test_air_brake_shape_included_only_when_installed_and_no_motor_omits_loaded_
     assert len(ab_shapes) == 2
     assert all(s.layer == "control" for s in ab_shapes)
     assert {m.kind for m in geom_ab.markers} == {"cg_dry", "cg_loaded", "cp"}
+
+
+def test_blueprint_extreme_geometries_sweep_minimal_and_motor_shifts() -> None:
+    rocket = load_rocket_spec("hefesto_v1")
+
+    # 1. Freeform fin with aft sweep extending past tail vs trapezoidal-style fin.
+    aft_fin = rocket.fins.model_copy(
+        update={
+            "position_m": 2.4,
+            "shape_points_m": ((0.0, 0.0), (0.35, 0.14), (0.55, 0.14), (0.28, 0.0)),
+        }
+    )
+    trap_fin = rocket.fins.model_copy(
+        update={
+            "position_m": 2.1,
+            "shape_points_m": ((0.0, 0.0), (0.08, 0.10), (0.20, 0.10), (0.25, 0.0)),
+        }
+    )
+    geom_aft = build_rocket_blueprint_geometry(
+        rocket.model_copy(update={"fins": aft_fin}), motor=rocket.motor
+    )
+    geom_trap = build_rocket_blueprint_geometry(
+        rocket.model_copy(update={"fins": trap_fin}), motor=rocket.motor
+    )
+    assert geom_aft.total_length_m >= 2.4 + 0.55 - 1e-6
+    assert geom_aft.total_length_m > geom_trap.total_length_m
+
+    # 2. No parachutes, no point masses, no motor, and extreme forward/aft motor shifts.
+    no_pm_comps = tuple(c for c in rocket.components if c.kind != "point_mass")
+    bare = rocket.model_copy(update={"components": no_pm_comps, "parachutes": ()})
+    geom_bare = build_rocket_blueprint_geometry(bare, motor=None)
+    assert not any(s.component_kind in {"parachute", "point_mass"} for s in geom_bare.shapes)
+
+    for motor_pos in (0.4, 3.2):
+        shifted = rocket.model_copy(update={"motor_position_m": motor_pos})
+        geom_m = build_rocket_blueprint_geometry(shifted, motor=shifted.motor)
+        assert geom_m.total_length_m > 0.0
+        assert all(
+            math.isfinite(x) and math.isfinite(y) and x >= -1e-9
+            for s in geom_m.shapes
+            for x, y in s.points_m
+        )
+
+
+@pytest.mark.parametrize("bad_deploy", [math.nan, math.inf, -math.inf, True])
+def test_blueprint_air_brake_deployment_rejects_non_finite_and_bool(
+    bad_deploy: float,
+) -> None:
+    rocket = load_rocket_spec("hefesto_v1").model_copy(
+        update={"air_brakes": AirBrakeHardwareSpec(name="TestAB", reference_area_m2=0.012)}
+    )
+    with pytest.raises(ValueError, match="finite"):
+        build_rocket_blueprint_geometry(
+            rocket,
+            motor=rocket.motor,
+            air_brake_deployment=bad_deploy,
+        )
+
+
+def test_blueprint_air_brake_deployment_clamps_out_of_unit_interval() -> None:
+    rocket = load_rocket_spec("hefesto_v1").model_copy(
+        update={"air_brakes": AirBrakeHardwareSpec(name="TestAB", reference_area_m2=0.012)}
+    )
+    g_zero = build_rocket_blueprint_geometry(rocket, motor=rocket.motor, air_brake_deployment=0.0)
+    g_neg = build_rocket_blueprint_geometry(rocket, motor=rocket.motor, air_brake_deployment=-0.5)
+    g_one = build_rocket_blueprint_geometry(rocket, motor=rocket.motor, air_brake_deployment=1.0)
+    g_over = build_rocket_blueprint_geometry(rocket, motor=rocket.motor, air_brake_deployment=2.5)
+    assert g_neg == g_zero
+    assert g_over == g_one

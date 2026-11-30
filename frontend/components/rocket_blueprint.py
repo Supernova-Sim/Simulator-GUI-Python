@@ -393,7 +393,7 @@ def render_rocket_blueprint(state: AppState) -> ui.card:
             "click",
             _on_svg_click,
             js_handler=(
-                "(e) => { const el = e.target.closest('[data-component-id]'); "
+                "(e) => { const el = e.target?.closest?.('[data-component-id]'); "
                 "emit(el ? el.getAttribute('data-component-id') : null); }"
             ),
         )

@@ -8,6 +8,8 @@ from typing import TYPE_CHECKING
 from nicegui import ui
 from nicegui.events import UploadEventArguments
 
+from frontend.theme import CLS_CARD, CLS_TEXT, CLS_TEXT_MUTED
+
 if TYPE_CHECKING:
     from frontend.state import AppState
 
@@ -19,22 +21,22 @@ def render_motor_import_dialog(
 ) -> ui.dialog:
     """Build the .ric upload dialog wired to services.import_openmotor_ric via AppState."""
     dialog = ui.dialog()
-    with dialog, ui.card().classes("w-full max-w-xl p-5 gap-3"):
+    with dialog, ui.card().classes(f"w-full max-w-xl p-5 gap-3 {CLS_CARD}"):
         with ui.row().classes("w-full items-center justify-between"):
             ui.label("Importar motor OpenMotor (.ric)").classes(
-                "text-lg font-semibold text-slate-800"
+                f"text-lg font-semibold {CLS_TEXT}"
             )
             ui.button(icon="close", on_click=dialog.close).props("flat round dense")
 
         ui.label(
             "O arquivo é validado, salvo em data/assets/motors/ e selecionado no foguete ativo."
-        ).classes("text-xs text-slate-600")
+        ).classes(f"text-xs {CLS_TEXT_MUTED}")
         save_switch = ui.switch("Salvar também no catálogo (data/catalog/motors/)", value=True)
         overwrite_switch = ui.switch(
             "Sobrescrever preset de motor existente (destrutivo)", value=False
         )
         status_label = ui.label("Nenhum arquivo .ric enviado nesta sessão.").classes(
-            "text-xs text-slate-500"
+            f"text-xs {CLS_TEXT_MUTED}"
         )
 
         async def _handle_upload(event: UploadEventArguments) -> None:

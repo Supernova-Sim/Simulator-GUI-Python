@@ -8,6 +8,13 @@ from typing import Literal
 
 from nicegui import ui
 
+from frontend.theme import (
+    CLS_BANNER_WARN,
+    CLS_CARD,
+    CLS_CARD_MUTED,
+    CLS_TEXT,
+    CLS_TEXT_MUTED,
+)
 from hefesto.domain import (
     BallisticsResult,
     FlightResult,
@@ -489,19 +496,19 @@ def render_metric_card(item: MetricCardItem) -> ui.card:
     border_cls = _TONE_BORDER_CLASSES[item.tone]
     icon_cls = _TONE_ICON_COLORS[item.tone]
 
-    card = ui.card().classes(f"w-full p-3 shadow-sm {border_cls}")
+    card = ui.card().classes(f"w-full p-3 shadow-sm {CLS_CARD} {border_cls}")
     with card:
         with ui.row().classes("w-full items-center justify-between no-wrap"):
             ui.label(item.title).classes(
-                "text-xs font-medium uppercase tracking-wide text-slate-500"
+                f"text-xs font-medium uppercase tracking-wide {CLS_TEXT_MUTED}"
             )
             ui.icon(item.icon).classes(f"text-lg {icon_cls}")
         with ui.row().classes("items-baseline gap-1 mt-1"):
-            ui.label(item.value).classes("text-2xl font-bold text-slate-900")
+            ui.label(item.value).classes(f"text-2xl font-bold {CLS_TEXT}")
             if item.unit:
-                ui.label(item.unit).classes("text-sm font-medium text-slate-600")
+                ui.label(item.unit).classes(f"text-sm font-medium {CLS_TEXT_MUTED}")
         if item.subtitle:
-            ui.label(item.subtitle).classes("text-xs text-slate-500 mt-1")
+            ui.label(item.subtitle).classes(f"text-xs {CLS_TEXT_MUTED} mt-1")
     return card
 
 
@@ -514,9 +521,9 @@ def render_flight_metrics_cards(
 ) -> ui.element:
     """Render a responsive grid of 6-DOF flight KPI cards."""
     if flight is None:
-        empty_card = ui.card().classes("w-full p-4 bg-slate-50 border border-slate-200")
+        empty_card = ui.card().classes(f"w-full p-4 shadow-none {CLS_CARD_MUTED}")
         with empty_card:
-            with ui.row().classes("items-center gap-2 text-slate-600"):
+            with ui.row().classes(f"items-center gap-2 {CLS_TEXT_MUTED}"):
                 ui.icon("info")
                 ui.label("Nenhuma simulação de voo 6-DOF executada.")
         return empty_card
@@ -541,9 +548,9 @@ def render_ballistics_metrics_cards(
 ) -> ui.element:
     """Render a responsive grid of internal ballistics KPI cards."""
     if ballistics is None:
-        info_card = ui.card().classes("w-full p-4 bg-amber-50 border border-amber-200")
+        info_card = ui.card().classes(f"w-full p-4 shadow-none {CLS_BANNER_WARN}")
         with info_card:
-            with ui.row().classes("items-center gap-2 text-amber-800"):
+            with ui.row().classes("items-center gap-2"):
                 ui.icon("info")
                 ui.label(
                     "Sem telemetria de balística interna (motor configurado apenas com curva .eng)."
@@ -605,15 +612,15 @@ def render_simulation_metrics_summary(
         with ui.row().classes("w-full items-center justify-between flex-wrap gap-2"):
             with ui.row().classes("items-center gap-2"):
                 ui.label(f"Missão: {result.mission_name}").classes(
-                    "text-base font-semibold text-slate-800"
+                    f"text-base font-semibold {CLS_TEXT}"
                 )
                 ui.badge(result.motor_name, color="primary")
             ui.label(
                 f"Execução {result.run_id} · {result.created_at_utc:%Y-%m-%d %H:%M:%S} UTC"
-            ).classes("text-xs text-slate-500")
+            ).classes(f"text-xs {CLS_TEXT_MUTED}")
 
         with ui.row().classes("w-full items-center justify-between flex-wrap gap-2"):
-            ui.label("Métricas de Voo 6-DOF").classes("text-sm font-semibold text-slate-700")
+            ui.label("Métricas de Voo 6-DOF").classes(f"text-sm font-semibold {CLS_TEXT}")
             if on_flight_keys_change is not None:
                 render_metric_selector(
                     label="Escolher métricas 6-DOF",
@@ -632,7 +639,7 @@ def render_simulation_metrics_summary(
         )
 
         with ui.row().classes("w-full items-center justify-between flex-wrap gap-2 mt-1"):
-            ui.label("Balística Interna do Motor").classes("text-sm font-semibold text-slate-700")
+            ui.label("Balística Interna do Motor").classes(f"text-sm font-semibold {CLS_TEXT}")
             if on_ballistics_keys_change is not None:
                 render_metric_selector(
                     label="Escolher métricas do Motor",

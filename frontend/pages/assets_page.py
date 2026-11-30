@@ -11,6 +11,15 @@ from nicegui.events import UploadEventArguments
 
 from frontend.components import render_execution_audit_panel
 from frontend.state import AppState
+from frontend.theme import (
+    CLS_BANNER_FAIL,
+    CLS_BANNER_OK,
+    CLS_CARD,
+    CLS_CARD_MUTED,
+    CLS_EXPANSION,
+    CLS_TEXT,
+    CLS_TEXT_MUTED,
+)
 from hefesto.domain import (
     AssetCategory,
     AssetEntry,
@@ -106,11 +115,11 @@ def _entries_to_rows(entries: tuple[AssetEntry, ...]) -> list[dict[str, str]]:
 
 def _render_motor_inspection_card(state: AppState, motor: SavedMotorInspection) -> None:
     badge_label, badge_color = _SOURCE_BADGE_MAP.get(motor.source_kind, ("Desconhecido", "grey"))
-    with ui.card().classes("w-full p-4 bg-slate-50 border border-slate-200 shadow-none"):
+    with ui.card().classes(f"w-full p-4 shadow-none {CLS_CARD_MUTED}"):
         with ui.row().classes("w-full items-center justify-between flex-wrap gap-2 mb-2"):
             with ui.row().classes("items-center gap-2 flex-wrap"):
                 ui.label(f"{motor.name} ({motor.preset_id})").classes(
-                    "text-sm font-bold text-slate-800"
+                    f"text-sm font-bold {CLS_TEXT}"
                 )
                 ui.badge(badge_label, color=badge_color)
                 if motor.preset_overrides:
@@ -126,7 +135,7 @@ def _render_motor_inspection_card(state: AppState, motor: SavedMotorInspection) 
             )
 
         with ui.grid(columns=3).classes(
-            "w-full gap-2 text-xs text-slate-700 grid-cols-1 md:grid-cols-3"
+            f"w-full gap-2 text-xs {CLS_TEXT} grid-cols-1 md:grid-cols-3"
         ):
             ui.label(f"Asset .ric: {motor.motor_asset or 'Nenhum'}")
             ui.label(f"Curva .eng: {motor.thrust_curve_asset or 'Nenhuma'}")
@@ -151,7 +160,7 @@ def _render_motor_inspection_card(state: AppState, motor: SavedMotorInspection) 
 
         with ui.expansion(
             f"Grãos ({len(motor.grains)}) e Overrides do Preset", icon="grain"
-        ).classes("w-full mt-2 bg-white border border-slate-200 rounded"):
+        ).classes(f"w-full mt-2 {CLS_EXPANSION}"):
             with ui.column().classes("w-full p-2 gap-1"):
                 for idx, grain in enumerate(motor.grains):
                     ui.label(
@@ -159,7 +168,7 @@ def _render_motor_inspection_card(state: AppState, motor: SavedMotorInspection) 
                         f"Øext={grain.outer_radius_m * 2000.0:.1f} mm · "
                         f"Øfuro={grain.inner_radius_m * 2000.0:.1f} mm · "
                         f"inibição={grain.inhibited_ends.value}"
-                    ).classes("text-xs font-mono text-slate-700")
+                    ).classes(f"text-xs font-mono {CLS_TEXT}")
                 if motor.preset_overrides:
                     ui.separator().classes("my-1")
                     for ov in motor.preset_overrides:
@@ -169,11 +178,11 @@ def _render_motor_inspection_card(state: AppState, motor: SavedMotorInspection) 
 
 
 def _render_rocket_inspection_card(state: AppState, rocket: SavedRocketInspection) -> None:
-    with ui.card().classes("w-full p-4 bg-slate-50 border border-slate-200 shadow-none"):
+    with ui.card().classes(f"w-full p-4 shadow-none {CLS_CARD_MUTED}"):
         with ui.row().classes("w-full items-center justify-between flex-wrap gap-2 mb-2"):
             with ui.row().classes("items-center gap-2 flex-wrap"):
                 ui.label(f"{rocket.name} ({rocket.preset_id})").classes(
-                    "text-sm font-bold text-slate-800"
+                    f"text-sm font-bold {CLS_TEXT}"
                 )
                 ui.badge(f"Motor: {rocket.motor_preset_name}", color="primary")
                 if rocket.dry_mass_override_kg is not None:
@@ -192,7 +201,7 @@ def _render_rocket_inspection_card(state: AppState, rocket: SavedRocketInspectio
             )
 
         with ui.grid(columns=3).classes(
-            "w-full gap-2 text-xs text-slate-700 grid-cols-1 md:grid-cols-3"
+            f"w-full gap-2 text-xs {CLS_TEXT} grid-cols-1 md:grid-cols-3"
         ):
             ui.label(f"Massa Seca Calc.: {rocket.calculated_dry_mass_kg:.3f} kg")
             ui.label(f"CG sem Motor: {rocket.center_of_mass_without_motor_m:.4f} m")
@@ -216,10 +225,10 @@ def _render_rocket_inspection_card(state: AppState, rocket: SavedRocketInspectio
         if rocket.components_summary:
             with ui.expansion(
                 f"Componentes ({len(rocket.components_summary)})", icon="view_list"
-            ).classes("w-full mt-2 bg-white border border-slate-200 rounded"):
+            ).classes(f"w-full mt-2 {CLS_EXPANSION}"):
                 with ui.column().classes("w-full p-2 gap-0.5"):
                     for line in rocket.components_summary:
-                        ui.label(f"• {line}").classes("text-xs font-mono text-slate-700")
+                        ui.label(f"• {line}").classes(f"text-xs font-mono {CLS_TEXT}")
 
 
 def render_assets_page(state: AppState) -> ui.column:
@@ -254,9 +263,9 @@ def render_assets_page(state: AppState) -> ui.column:
         if not msg:
             return
         cls = (
-            "w-full p-2.5 border-l-4 border-rose-500 bg-rose-50 text-rose-900"
+            f"w-full p-2.5 border-l-4 shadow-none {CLS_BANNER_FAIL}"
             if upload_is_error[0]
-            else "w-full p-2.5 border-l-4 border-emerald-500 bg-emerald-50 text-emerald-900"
+            else f"w-full p-2.5 border-l-4 shadow-none {CLS_BANNER_OK}"
         )
         with ui.card().classes(cls):
             ui.label(msg).classes("text-sm")
@@ -265,7 +274,7 @@ def render_assets_page(state: AppState) -> ui.column:
     def render_motors_tab() -> None:
         motors = db_holder[0].motors
         if not motors:
-            ui.label("Nenhum preset de motor encontrado.").classes("text-sm text-slate-500")
+            ui.label("Nenhum preset de motor encontrado.").classes(f"text-sm {CLS_TEXT_MUTED}")
             return
         with ui.column().classes("w-full gap-3"):
             for motor in motors:
@@ -275,7 +284,7 @@ def render_assets_page(state: AppState) -> ui.column:
     def render_rockets_tab() -> None:
         rockets = db_holder[0].rockets
         if not rockets:
-            ui.label("Nenhum preset de foguete encontrado.").classes("text-sm text-slate-500")
+            ui.label("Nenhum preset de foguete encontrado.").classes(f"text-sm {CLS_TEXT_MUTED}")
             return
         with ui.column().classes("w-full gap-3"):
             for rocket in rockets:
@@ -285,34 +294,30 @@ def render_assets_page(state: AppState) -> ui.column:
     def render_sites_limits_section() -> None:
         db = db_holder[0]
         with ui.grid(columns=2).classes("w-full gap-4 grid-cols-1 lg:grid-cols-2"):
-            with ui.card().classes("w-full p-4 shadow-sm"):
+            with ui.card().classes(f"w-full p-4 shadow-sm {CLS_CARD}"):
                 ui.label(f"Sítios de Lançamento ({len(db.sites)})").classes(
-                    "text-base font-semibold text-slate-800 mb-2"
+                    f"text-base font-semibold {CLS_TEXT} mb-2"
                 )
                 with ui.column().classes("w-full gap-2"):
                     for site in db.sites:
-                        with ui.card().classes(
-                            "w-full p-2.5 bg-slate-50 border border-slate-200 shadow-none"
-                        ):
+                        with ui.card().classes(f"w-full p-2.5 shadow-none {CLS_CARD_MUTED}"):
                             ui.label(f"{site.spec.name} ({site.preset_id})").classes(
-                                "text-xs font-bold text-slate-800"
+                                f"text-xs font-bold {CLS_TEXT}"
                             )
                             ui.label(
                                 f"Lat={site.spec.latitude_deg:.4f}° · "
                                 f"Lon={site.spec.longitude_deg:.4f}° · "
                                 f"Elev={site.spec.elevation_m:.1f} m · {site.spec.atmosphere_asset}"
-                            ).classes("text-xs font-mono text-slate-600")
+                            ).classes(f"text-xs font-mono {CLS_TEXT_MUTED}")
 
-            with ui.card().classes("w-full p-4 shadow-sm"):
+            with ui.card().classes(f"w-full p-4 shadow-sm {CLS_CARD}"):
                 ui.label(f"Limites de Segurança ({len(db.limits)})").classes(
-                    "text-base font-semibold text-slate-800 mb-2"
+                    f"text-base font-semibold {CLS_TEXT} mb-2"
                 )
                 with ui.column().classes("w-full gap-2"):
                     for lim in db.limits:
-                        with ui.card().classes(
-                            "w-full p-2.5 bg-slate-50 border border-slate-200 shadow-none"
-                        ):
-                            ui.label(lim.preset_id).classes("text-xs font-bold text-slate-800")
+                        with ui.card().classes(f"w-full p-2.5 shadow-none {CLS_CARD_MUTED}"):
+                            ui.label(lim.preset_id).classes(f"text-xs font-bold {CLS_TEXT}")
                             min_fs = lim.limits.min_case_safety_factor
                             tgt_fs = lim.limits.target_case_safety_factor
                             ui.label(
@@ -321,7 +326,7 @@ def render_assets_page(state: AppState) -> ui.column:
                                 f"Kn máx={lim.limits.max_kn:.0f} · "
                                 f"G máx={lim.limits.max_mass_flux_kg_m2_s:.0f} kg/(m²·s) · "
                                 f"Ap/At mín={lim.limits.min_port_to_throat_ratio:.2f}"
-                            ).classes("text-xs font-mono text-slate-600")
+                            ).classes(f"text-xs font-mono {CLS_TEXT_MUTED}")
 
     @ui.refreshable
     def render_assets_inventory() -> None:
@@ -329,7 +334,7 @@ def render_assets_page(state: AppState) -> ui.column:
         cat_filter = None if selected_filter == "all" else AssetCategory(selected_filter)
         entries = list_assets(cat_filter, repo_root=state.repo_root)
         rows = _entries_to_rows(entries)
-        ui.label(f"Total listado: {len(rows)} arquivo(s)").classes("text-xs text-slate-500")
+        ui.label(f"Total listado: {len(rows)} arquivo(s)").classes(f"text-xs {CLS_TEXT_MUTED}")
         ui.table(
             columns=_ASSET_COLUMNS,
             rows=rows,
@@ -388,33 +393,31 @@ def render_assets_page(state: AppState) -> ui.column:
 
     @ui.refreshable
     def render_preview_box() -> None:
-        ui.label(preview_message[0]).classes("text-xs font-mono text-slate-700")
+        ui.label(preview_message[0]).classes(f"text-xs font-mono {CLS_TEXT}")
 
     @ui.refreshable
     def render_runs_tab() -> None:
         runs = db_holder[0].runs
         if not runs:
-            with ui.card().classes("w-full p-4 bg-slate-50 border border-slate-200 shadow-none"):
+            with ui.card().classes(f"w-full p-4 shadow-none {CLS_CARD_MUTED}"):
                 ui.label(
                     "Nenhuma execução salva em data/runs/. Salve um snapshot na Simulação "
                     "ou ative o salvamento automático."
-                ).classes("text-sm text-slate-600")
+                ).classes(f"text-sm {CLS_TEXT_MUTED}")
             return
 
         with ui.column().classes("w-full gap-2"):
             for summary in runs:
-                with ui.card().classes(
-                    "w-full p-3 bg-slate-50 border border-slate-200 shadow-none"
-                ):
+                with ui.card().classes(f"w-full p-3 shadow-none {CLS_CARD_MUTED}"):
                     with ui.row().classes("w-full items-center justify-between flex-wrap gap-2"):
                         with ui.column().classes("gap-0.5"):
                             ui.label(summary.run_id).classes(
-                                "text-sm font-mono font-bold text-slate-800"
+                                f"text-sm font-mono font-bold {CLS_TEXT}"
                             )
                             ui.label(
                                 f"{summary.mission_name} · motor {summary.motor_name} · "
                                 f"Apogeu {summary.apogee_agl_m:,.1f} m AGL"
-                            ).classes("text-xs text-slate-600")
+                            ).classes(f"text-xs {CLS_TEXT_MUTED}")
                         with ui.row().classes("items-center gap-2"):
                             def _inspect_run(run_id: str = summary.run_id) -> None:
                                 loaded = state.load_saved_run(run_id)
@@ -442,7 +445,7 @@ def render_assets_page(state: AppState) -> ui.column:
     with root:
         with ui.row().classes("w-full items-center justify-between flex-wrap gap-2"):
             ui.label("Banco de Dados & Catálogo Local").classes(
-                "text-lg font-semibold text-slate-800"
+                f"text-lg font-semibold {CLS_TEXT}"
             )
             ui.button("Atualizar Banco", icon="refresh", on_click=_reload_db).props(
                 "outline color=primary"
@@ -465,9 +468,9 @@ def render_assets_page(state: AppState) -> ui.column:
                 with ui.column().classes("w-full gap-4"):
                     render_sites_limits_section()
 
-                    with ui.card().classes("w-full p-4 shadow-sm"):
+                    with ui.card().classes(f"w-full p-4 shadow-sm {CLS_CARD}"):
                         ui.label("Upload de Assets Brutos (data/assets/)").classes(
-                            "text-lg font-semibold text-slate-800 mb-2"
+                            f"text-lg font-semibold {CLS_TEXT} mb-2"
                         )
                         with ui.row().classes("w-full items-end gap-3 flex-wrap"):
                             ui.select(
@@ -516,12 +519,12 @@ def render_assets_page(state: AppState) -> ui.column:
                         ).classes("w-full mt-2")
                         render_upload_status()
 
-                    with ui.card().classes("w-full p-4 shadow-sm"):
+                    with ui.card().classes(f"w-full p-4 shadow-sm {CLS_CARD}"):
                         with ui.row().classes(
                             "w-full items-center justify-between flex-wrap gap-2 mb-2"
                         ):
                             ui.label("Inventário de Assets (data/assets/)").classes(
-                                "text-base font-semibold text-slate-800"
+                                f"text-base font-semibold {CLS_TEXT}"
                             )
                             with ui.row().classes("items-center gap-2"):
                                 ui.select(

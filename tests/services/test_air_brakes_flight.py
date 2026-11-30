@@ -12,6 +12,7 @@ from hefesto.domain import (
     AirBrakeActuatorSpec,
     AirBrakeAnalyticalDragSpec,
     AirBrakeControlSpec,
+    AirBrakeCsvTableDragSpec,
     AirBrakeHardwareSpec,
     ConstantDeploymentStrategy,
     FlightResult,
@@ -423,5 +424,85 @@ def test_output_selection_none_disables_air_brake_series_extraction() -> None:
         SimulationConfig(mission=mission, output_selection=OutputSelection.none())
     ).flight
     assert flight.air_brake_time_s == ()
+    assert flight.air_brake_commanded_deployment == ()
     assert flight.air_brake_actual_deployment == ()
     assert flight.air_brake_cd == ()
+    assert flight.air_brake_max_normal_force_n is not None
+    assert flight.air_brake_max_normal_force_n > 0.0
+
+
+def test_air_brakes_override_rocket_drag_6dof_and_net_blade_force() -> None:
+    import math
+
+    base_mission = _build_isa_mission(hardware=None, control=None)
+    rocket_ref_area = math.pi * (base_mission.rocket.radius_m**2)
+    # Coupled 2D table: base Cd (~0.45) at deploy=0.0, combined Cd (+0.55) at deploy=1.0.
+    coupled_table = (
+        (0.0, 0.0, 0.45),
+        (0.0, 0.5, 0.45),
+        (0.0, 1.5, 0.55),
+        (0.5, 0.0, 0.72),
+        (0.5, 0.5, 0.72),
+        (0.5, 1.5, 0.82),
+        (1.0, 0.0, 1.00),
+        (1.0, 0.5, 1.00),
+        (1.0, 1.5, 1.10),
+    )
+    hardware = AirBrakeHardwareSpec(
+        name="CoupledAirBrakes",
+        reference_area_m2=rocket_ref_area,
+        override_rocket_drag=True,
+        drag_model=AirBrakeCsvTableDragSpec(points=coupled_table),
+        actuator=AirBrakeActuatorSpec(max_rate_per_s=2.0, dead_time_s=0.0, clamp=True),
+    )
+    ctrl_open = AirBrakeControlSpec(
+        enabled=True,
+        sampling_rate_hz=20.0,
+        time_overshoot=True,
+        deploy_after_burnout_s=0.5,
+        max_deploy_mach=0.85,
+        strategy=ConstantDeploymentStrategy(deployment_level=1.0),
+    )
+    ctrl_closed = ctrl_open.model_copy(
+        update={"strategy": ConstantDeploymentStrategy(deployment_level=0.0)}
+    )
+
+    flight_closed = _run_isa(hardware=hardware, control=ctrl_closed)
+    flight_open = _run_isa(hardware=hardware, control=ctrl_open)
+
+    assert flight_open.apogee_agl_m < flight_closed.apogee_agl_m
+    assert flight_closed.air_brake_max_normal_force_n == pytest.approx(0.0, abs=1e-9)
+    assert flight_open.air_brake_max_normal_force_n is not None
+    assert flight_open.air_brake_max_normal_force_n > 0.0
+    # Net force uses delta_cd = 0.55 (not total cd = 1.00), so it must stay below total drag bound.
+    max_q = flight_open.max_dynamic_pressure_pa or 1e9
+    assert flight_open.air_brake_max_normal_force_n < max_q * rocket_ref_area * 0.65
+
+
+def test_air_brakes_time_overshoot_flag_reaches_rocketpy_flight(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import hefesto.adapters.rocketpy.flight_runner as runner_mod
+
+    observed_flags: list[bool] = []
+    real_flight_cls = runner_mod.Flight
+
+    def _spy_flight(*args: object, **kwargs: object) -> object:
+        observed_flags.append(bool(kwargs.get("time_overshoot")))
+        return real_flight_cls(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(runner_mod, "Flight", _spy_flight)
+
+    hardware = _default_hardware()
+    control = AirBrakeControlSpec(
+        enabled=True,
+        sampling_rate_hz=10.0,
+        time_overshoot=False,
+        deploy_after_burnout_s=0.5,
+        max_deploy_mach=0.85,
+        strategy=ConstantDeploymentStrategy(deployment_level=0.3),
+    )
+    flight = _run_isa(hardware=hardware, control=control)
+    assert observed_flags == [False]
+    assert flight.apogee_agl_m > 0.0
+    assert flight.air_brake_time_s

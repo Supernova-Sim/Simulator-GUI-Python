@@ -6,6 +6,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Final
 
 from nicegui import context, ui
+from nicegui.events import GenericEventArguments
 
 from frontend.components.rocket_blueprint import build_rocket_blueprint_svg
 from frontend.state.topics import StateTopic
@@ -43,20 +44,31 @@ def _attach_client_cleanup(unsubscribe: Callable[[], None]) -> None:
         return
 
 
-def format_trace_value(step: TraceStep) -> str:
-    """Format a TraceStep value with its SI unit for compact monospace display."""
-    if step.value is None:
+def _format_scalar_value(value: float | str | None, unit: str) -> str:
+    if value is None:
         return "—"
-    if isinstance(step.value, float):
-        mag = abs(step.value)
+    if isinstance(value, float):
+        mag = abs(value)
         if mag == 0.0:
             formatted = "0"
         elif mag >= 1000.0 or mag < 1e-3:
-            formatted = f"{step.value:.4g}"
+            formatted = f"{value:.4g}"
         else:
-            formatted = f"{step.value:.4f}".rstrip("0").rstrip(".")
-        return f"{formatted} {step.unit}".strip()
-    return f"{step.value} {step.unit}".strip()
+            formatted = f"{value:.4f}".rstrip("0").rstrip(".")
+        return f"{formatted} {unit}".strip()
+    return f"{value} {unit}".strip()
+
+
+def format_trace_value(step: TraceStep) -> str:
+    """Format a TraceStep value with its SI unit for compact monospace display."""
+    return _format_scalar_value(step.value, step.unit)
+
+
+def format_watchpoint_summary(wp: WatchpointAlert) -> str:
+    """Format WatchpointAlert observed and threshold values cleanly without raw float noise."""
+    observed = _format_scalar_value(wp.observed_value, wp.unit)
+    threshold = _format_scalar_value(wp.threshold_value, wp.unit)
+    return f"{wp.condition} · obs: {observed} · lim: {threshold}"
 
 
 def find_trace_step(
@@ -124,13 +136,24 @@ def _render_time_scrubber(state: AppState, flight: FlightResult) -> None:
             )
 
         step_s = max(0.05, round((t_max - t_min) / 200.0, 3)) if t_max > t_min else 0.1
-        ui.slider(
-            min=t_min,
-            max=max(t_max, t_min + 0.1),
-            step=step_s,
-            value=current_t,
-            on_change=lambda e: state.run_state.set_scrubber_time(float(e.value)),
-        ).props("dense color=deep-purple-5").classes("w-full")
+
+        def _on_slider_commit(e: GenericEventArguments) -> None:
+            if isinstance(e.args, (int, float)) and not isinstance(e.args, bool):
+                state.run_state.set_scrubber_time(float(e.args))
+
+        # Commit on slider release ('change') with throttle so dragging never floods WebSocket
+        # or destroys the slider DOM element mid-drag by refreshing the mini-SVG every pixel.
+        scrubber_slider = (
+            ui.slider(
+                min=t_min,
+                max=max(t_max, t_min + 0.1),
+                step=step_s,
+                value=current_t,
+            )
+            .props("dense color=deep-purple-5")
+            .classes("w-full")
+        )
+        scrubber_slider.on("change", _on_slider_commit, throttle=0.1)
 
         burnout_t = (
             float(rocket.motor.burn_time_s[1])
@@ -327,9 +350,9 @@ def render_debug_inspector_panel(state: AppState) -> ui.column:
                             ui.label(f"[{wp.severity.upper()}] {wp.label}").classes(
                                 "text-xs font-semibold"
                             )
-                            ui.label(
-                                f"{wp.condition} · obs: {wp.observed_value} {wp.unit}".strip()
-                            ).classes("text-[10px] font-mono opacity-90")
+                            ui.label(format_watchpoint_summary(wp)).classes(
+                                "text-[10px] font-mono opacity-90"
+                            )
                         ui.button(
                             "Ir",
                             on_click=lambda item=wp: _jump_to_watchpoint(item),
@@ -495,6 +518,7 @@ def render_debug_drawer(state: AppState) -> ui.right_drawer:
 __all__ = [
     "find_trace_step",
     "format_trace_value",
+    "format_watchpoint_summary",
     "render_debug_drawer",
     "render_debug_inspector_panel",
     "resolve_active_calculation_trace",

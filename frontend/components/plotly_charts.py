@@ -10,6 +10,15 @@ import plotly.graph_objects as go
 from nicegui import ui
 from plotly.subplots import make_subplots
 
+from frontend.theme import (
+    CLS_CARD,
+    CLS_CARD_MUTED,
+    CLS_TEXT,
+    CLS_TEXT_MUTED,
+    DEFAULT_THEME_MODE,
+    ThemeMode,
+    get_plotly_theme,
+)
 from hefesto.domain import BallisticsResult, FlightResult, SimulationResult
 
 _PA_PER_MPA = 1_000_000.0
@@ -80,7 +89,14 @@ def _align_trajectory_3d(
     return times, xs, ys, zs
 
 
-def _empty_figure(title: str, message: str, *, height: int = 440) -> go.Figure:
+def _empty_figure(
+    title: str,
+    message: str,
+    *,
+    height: int = 440,
+    theme_mode: ThemeMode = DEFAULT_THEME_MODE,
+) -> go.Figure:
+    palette = get_plotly_theme(theme_mode)
     fig = go.Figure()
     fig.add_annotation(
         text=message,
@@ -89,11 +105,14 @@ def _empty_figure(title: str, message: str, *, height: int = 440) -> go.Figure:
         x=0.5,
         y=0.5,
         showarrow=False,
-        font={"size": 14, "color": "#64748b"},
+        font={"size": 14, "color": palette.empty_text_color},
     )
     fig.update_layout(
         title={"text": title, "x": 0.02, "xanchor": "left"},
-        template="plotly_white",
+        template=palette.template,
+        paper_bgcolor=palette.paper_bgcolor,
+        plot_bgcolor=palette.plot_bgcolor,
+        font={"color": palette.font_color},
         height=height,
         xaxis={"visible": False},
         yaxis={"visible": False},
@@ -108,10 +127,15 @@ def _apply_standard_layout(
     title: str,
     height: int = 620,
     hovermode: str = "x unified",
+    theme_mode: ThemeMode = DEFAULT_THEME_MODE,
 ) -> go.Figure:
+    palette = get_plotly_theme(theme_mode)
     fig.update_layout(
         title={"text": title, "x": 0.02, "xanchor": "left"},
-        template="plotly_white",
+        template=palette.template,
+        paper_bgcolor=palette.paper_bgcolor,
+        plot_bgcolor=palette.plot_bgcolor,
+        font={"color": palette.font_color},
         height=height,
         hovermode=hovermode,
         legend={
@@ -214,9 +238,13 @@ def build_trajectory_3d_figure(flight: FlightResult | None) -> go.Figure:
         )
     )
 
+    palette = get_plotly_theme(DEFAULT_THEME_MODE)
     fig.update_layout(
         title={"text": "Trajetória 3D do Voo (Referencial Local)", "x": 0.02, "xanchor": "left"},
-        template="plotly_white",
+        template=palette.template,
+        paper_bgcolor=palette.paper_bgcolor,
+        plot_bgcolor=palette.plot_bgcolor,
+        font={"color": palette.font_color},
         height=560,
         scene={
             "xaxis_title": "X Leste (m)",
@@ -659,6 +687,7 @@ def build_air_brakes_figure(flight: FlightResult | None) -> go.Figure:
     )
 
     if flight.air_brake_max_normal_force_n is not None:
+        palette = get_plotly_theme(DEFAULT_THEME_MODE)
         fig.add_annotation(
             text=f"Força Normal Máx. nas Pás: {flight.air_brake_max_normal_force_n:.1f} N",
             xref="paper",
@@ -668,11 +697,11 @@ def build_air_brakes_figure(flight: FlightResult | None) -> go.Figure:
             xanchor="left",
             yanchor="top",
             showarrow=False,
-            bgcolor="rgba(255,255,255,0.9)",
-            bordercolor="#cbd5e1",
+            bgcolor=palette.annotation_bgcolor,
+            bordercolor=palette.annotation_bordercolor,
             borderwidth=1,
             borderpad=5,
-            font={"size": 12, "color": "#0f172a"},
+            font={"size": 12, "color": palette.annotation_font_color},
         )
 
     fig.update_xaxes(title_text="Tempo (s)")
@@ -921,15 +950,15 @@ def render_rocket_draw_panel(flight: FlightResult | None) -> ui.column:
         draw_b64 = flight.rocket_draw_png_b64 if flight is not None else None
         if draw_b64:
             ui.label("Diagrama RocketPy (.draw) — Foguete com Motor Montado").classes(
-                "text-sm font-semibold text-slate-700"
+                f"text-sm font-semibold {CLS_TEXT}"
             )
             ui.image(f"data:image/png;base64,{draw_b64}").classes(
-                "w-full max-w-5xl rounded border border-slate-200 bg-white"
+                f"w-full max-w-5xl rounded {CLS_CARD}"
             )
         else:
             ui.label(
                 "Execute uma simulação para gerar o diagrama (.draw) do foguete com o motor."
-            ).classes("text-sm text-slate-500 py-8")
+            ).classes(f"text-sm {CLS_TEXT_MUTED} py-8")
     return panel
 
 
@@ -941,19 +970,19 @@ def render_air_brakes_chart(flight: FlightResult | None) -> ui.column:
             max_actual = max(flight.air_brake_actual_deployment, default=0.0)
             max_force = flight.air_brake_max_normal_force_n
             with ui.row().classes("w-full gap-3 flex-wrap"):
-                with ui.card().classes("p-3 bg-slate-50 border border-slate-200 gap-0"):
-                    ui.label("Abertura Máxima Real").classes("text-xs text-slate-500")
+                with ui.card().classes(f"p-3 {CLS_CARD_MUTED} gap-0 shadow-none"):
+                    ui.label("Abertura Máxima Real").classes(f"text-xs {CLS_TEXT_MUTED}")
                     ui.label(f"{max_actual * 100.0:.1f} %").classes(
                         "text-lg font-bold text-emerald-700"
                     )
-                with ui.card().classes("p-3 bg-slate-50 border border-slate-200 gap-0"):
-                    ui.label("Força Normal Máx. nas Pás").classes("text-xs text-slate-500")
+                with ui.card().classes(f"p-3 {CLS_CARD_MUTED} gap-0 shadow-none"):
+                    ui.label("Força Normal Máx. nas Pás").classes(f"text-xs {CLS_TEXT_MUTED}")
                     force_text = f"{max_force:.1f} N" if max_force is not None else "—"
-                    ui.label(force_text).classes("text-lg font-bold text-slate-900")
-                with ui.card().classes("p-3 bg-slate-50 border border-slate-200 gap-0"):
-                    ui.label("Amostras de Controle").classes("text-xs text-slate-500")
+                    ui.label(force_text).classes(f"text-lg font-bold {CLS_TEXT}")
+                with ui.card().classes(f"p-3 {CLS_CARD_MUTED} gap-0 shadow-none"):
+                    ui.label("Amostras de Controle").classes(f"text-xs {CLS_TEXT_MUTED}")
                     ui.label(str(len(flight.air_brake_time_s))).classes(
-                        "text-lg font-bold text-slate-900"
+                        f"text-lg font-bold {CLS_TEXT}"
                     )
         ui.plotly(build_air_brakes_figure(flight)).classes("w-full")
     return panel

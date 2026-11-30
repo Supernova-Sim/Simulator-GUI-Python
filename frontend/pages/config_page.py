@@ -19,6 +19,16 @@ from frontend.components import (
     render_rocket_blueprint,
 )
 from frontend.state import AppState, StateTopic
+from frontend.theme import (
+    CLS_BANNER_FAIL,
+    CLS_BANNER_INFO,
+    CLS_BANNER_WARN,
+    CLS_CARD,
+    CLS_CARD_MUTED,
+    CLS_SELECTED,
+    CLS_TEXT,
+    CLS_TEXT_MUTED,
+)
 from hefesto.domain import (
     FIN_MATERIAL_SHEAR_MODULUS_PA,
     AssetCategory,
@@ -117,10 +127,10 @@ def render_config_page(state: AppState) -> ui.column:
             else "não definida"
         )
 
-        with ui.card().classes("w-full p-4 shadow-sm border-l-4 border-sky-500"):
+        with ui.card().classes(f"w-full p-3 shadow-sm border-l-4 border-sky-500 {CLS_CARD}"):
             with ui.row().classes("w-full items-center justify-between flex-wrap gap-2"):
                 ui.label("Resumo Estrutural ao Vivo (Sem Motor)").classes(
-                    "text-base font-semibold text-slate-800"
+                    f"text-sm font-semibold {CLS_TEXT}"
                 )
                 status_badge = (
                     "Alterações não salvas"
@@ -133,42 +143,36 @@ def render_config_page(state: AppState) -> ui.column:
                 )
 
             with ui.grid(columns=4).classes(
-                "w-full gap-3 grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 mt-2"
+                "w-full gap-2 grid-cols-2 lg:grid-cols-4 mt-1.5"
             ):
                 with ui.column().classes("gap-0"):
-                    ui.label("Massa Seca Calculada").classes("text-xs text-slate-500")
+                    ui.label("Massa Seca Calculada").classes(f"text-xs {CLS_TEXT_MUTED}")
                     ui.label(f"{summary.dry_mass_kg:.3f} kg").classes(
-                        "text-lg font-bold text-slate-900"
+                        f"text-base font-bold {CLS_TEXT}"
                     )
                 with ui.column().classes("gap-0"):
-                    ui.label("CG sem Motor (nose_to_tail)").classes("text-xs text-slate-500")
+                    ui.label("CG sem Motor (nose_to_tail)").classes(f"text-xs {CLS_TEXT_MUTED}")
                     ui.label(f"{summary.center_of_mass_m:.4f} m").classes(
-                        "text-lg font-bold text-slate-900"
+                        f"text-base font-bold {CLS_TEXT}"
                     )
                 with ui.column().classes("gap-0"):
-                    ui.label("Inércia Transversal (I_t)").classes("text-xs text-slate-500")
+                    ui.label("Inércia Transversal (I_t)").classes(f"text-xs {CLS_TEXT_MUTED}")
                     ui.label(f"{summary.i_transverse_kg_m2:.3f} kg·m²").classes(
-                        "text-lg font-bold text-slate-900"
+                        f"text-base font-bold {CLS_TEXT}"
                     )
                 with ui.column().classes("gap-0"):
-                    ui.label("Inércia Longitudinal (I_l)").classes("text-xs text-slate-500")
+                    ui.label("Inércia Longitudinal (I_l)").classes(f"text-xs {CLS_TEXT_MUTED}")
                     ui.label(f"{summary.i_longitudinal_kg_m2:.4f} kg·m²").classes(
-                        "text-lg font-bold text-slate-900"
+                        f"text-base font-bold {CLS_TEXT}"
                     )
 
             if state.mass_mode == "measured":
                 measured = rocket.dry_mass_override_kg is not None
                 with ui.row().classes(
-                    "w-full items-center gap-2 mt-2 p-2 rounded border "
-                    + (
-                        "bg-sky-50 border-sky-200"
-                        if measured
-                        else "bg-amber-50 border-amber-200"
-                    )
+                    "w-full items-center gap-2 mt-2 p-2 rounded "
+                    + (CLS_BANNER_INFO if measured else CLS_BANNER_WARN)
                 ):
-                    ui.icon("scale" if measured else "warning_amber").classes(
-                        "text-sky-700" if measured else "text-amber-700"
-                    )
+                    ui.icon("scale" if measured else "warning_amber")
                     ui.label(
                         (
                             f"Modo Medida (measured): o voo 6-DOF usará a massa seca "
@@ -180,16 +184,16 @@ def render_config_page(state: AppState) -> ui.column:
                             "Modo Medida (measured) exige o campo 'Massa Seca Medida (kg)' "
                             "preenchido; a simulação será bloqueada enquanto estiver vazio."
                         )
-                    ).classes("text-xs font-medium text-slate-800")
+                    ).classes("text-xs font-medium")
             elif rocket.dry_mass_override_kg is not None:
                 with ui.row().classes(
-                    "w-full items-center gap-2 mt-2 p-2 rounded bg-amber-50 border border-amber-200"
+                    f"w-full items-center gap-2 mt-2 p-2 rounded {CLS_BANNER_WARN}"
                 ):
-                    ui.icon("warning_amber").classes("text-amber-700")
+                    ui.icon("warning_amber")
                     ui.label(
                         f"Modo Calculada (calculated): dry_mass_override_kg={override_val} "
                         "é IGNORADO e o voo 6-DOF usará a massa seca calculada dos componentes."
-                    ).classes("text-xs font-medium text-amber-900")
+                    ).classes("text-xs font-medium")
 
     @ui.refreshable
     def render_components_section() -> None:
@@ -234,10 +238,10 @@ def render_config_page(state: AppState) -> ui.column:
             except (ValidationError, ValueError) as exc:
                 ui.notify(f"Componente inválido: {exc}", type="negative")
 
-        with ui.card().classes("w-full p-4 shadow-sm"):
+        with ui.card().classes(f"w-full p-4 shadow-sm {CLS_CARD}"):
             with ui.row().classes("w-full items-center justify-between flex-wrap gap-2 mb-3"):
                 ui.label("Seção A — Estrutura do Foguete (Módulos e Junções)").classes(
-                    "text-base font-semibold text-slate-800"
+                    f"text-base font-semibold {CLS_TEXT}"
                 )
                 with ui.row().classes("items-center gap-2 flex-wrap"):
                     def _add_tube() -> None:
@@ -290,17 +294,13 @@ def render_config_page(state: AppState) -> ui.column:
                         fin_selected = selected_id == "fin_set"
                         row_cls = (
                             "w-full items-center justify-between rounded p-2 "
-                            + (
-                                "bg-violet-50 border-2 border-violet-600"
-                                if fin_selected
-                                else "bg-slate-100"
-                            )
+                            + (CLS_SELECTED if fin_selected else CLS_CARD_MUTED)
                         )
                         with ui.row().classes(row_cls):
                             ui.label(
                                 f"[Aletas] {comp.name} · pos={comp.position_m:.3f} m · "
                                 f"count={comp.count} (editável na Seção B)"
-                            ).classes("text-xs text-slate-600")
+                            ).classes(f"text-xs {CLS_TEXT_MUTED}")
                             ui.button(
                                 icon="center_focus_strong",
                                 on_click=lambda: state.editor_state.select_blueprint_component(
@@ -312,9 +312,9 @@ def render_config_page(state: AppState) -> ui.column:
                     comp_id = f"component:{orig_idx}"
                     is_selected = selected_id == comp_id
                     card_cls = (
-                        "w-full p-3 bg-violet-50 border-2 border-violet-600"
+                        f"w-full p-3 shadow-none {CLS_SELECTED}"
                         if is_selected
-                        else "w-full p-3 bg-slate-50 border border-slate-200"
+                        else f"w-full p-3 shadow-none {CLS_CARD_MUTED}"
                     )
                     with ui.card().classes(card_cls):
                         with ui.row().classes("w-full items-end gap-2 flex-wrap"):
@@ -422,14 +422,14 @@ def render_config_page(state: AppState) -> ui.column:
         fin_comp = next((c for c in rocket.components if isinstance(c, FinComponent)), None)
         nose = rocket.nose_cone
 
-        with ui.card().classes("w-full p-4 shadow-sm"):
+        with ui.card().classes(f"w-full p-4 shadow-sm {CLS_CARD}"):
             ui.label("Seção B — Aletas, Ogiva e Recuperação").classes(
-                "text-base font-semibold text-slate-800 mb-3"
+                f"text-base font-semibold {CLS_TEXT} mb-3"
             )
             ui.label(
                 f"Modo geométrico ativo: {state.fin_geometry_mode} "
                 "(alterar abaixo atualiza FinSetSpec e FinComponent em sincronia)."
-            ).classes("text-xs text-slate-600 mb-2")
+            ).classes(f"text-xs {CLS_TEXT_MUTED} mb-2")
 
             with ui.grid(columns=4).classes(
                 "w-full gap-3 grid-cols-1 sm:grid-cols-2 lg:grid-cols-4"
@@ -646,11 +646,11 @@ def render_config_page(state: AppState) -> ui.column:
             ).classes("mt-2")
 
             ui.separator().classes("my-3")
-            ui.label("Paraquedas").classes("text-sm font-semibold text-slate-700 mb-2")
+            ui.label("Paraquedas").classes(f"text-sm font-semibold {CLS_TEXT} mb-2")
 
             for p_idx, chute in enumerate(rocket.parachutes):
                 with ui.row().classes("w-full items-end gap-2 flex-wrap mb-2"):
-                    ui.label(chute.name).classes("w-28 text-sm font-medium text-slate-700")
+                    ui.label(chute.name).classes(f"w-28 text-sm font-medium {CLS_TEXT}")
                     cds_in = ui.number(
                         label="Cd·S (m²)",
                         value=chute.cd_s_m2,
@@ -710,10 +710,10 @@ def render_config_page(state: AppState) -> ui.column:
         casing = rocket.motor.casing
         hardware_mass_kg = state.fixed_hardware_mass_kg()
 
-        with ui.card().classes("w-full p-4 shadow-sm"):
+        with ui.card().classes(f"w-full p-4 shadow-sm {CLS_CARD}"):
             with ui.row().classes("w-full items-center justify-between flex-wrap gap-2 mb-3"):
                 ui.label("Carcaça e Massa do Motor").classes(
-                    "text-base font-semibold text-slate-800"
+                    f"text-base font-semibold {CLS_TEXT}"
                 )
 
                 def _restore_casing() -> None:
@@ -821,9 +821,7 @@ def render_config_page(state: AppState) -> ui.column:
                         material_density_kg_m3=state.casing_density_kg_m3,
                     )
 
-                with ui.column().classes(
-                    "w-full gap-2 mt-3 p-3 rounded bg-slate-50 border border-slate-200"
-                ):
+                with ui.column().classes(f"w-full gap-2 mt-3 p-3 rounded {CLS_CARD_MUTED}"):
                     with ui.row().classes("w-full gap-2 flex-wrap"):
                         ui.badge(
                             f"Massa seca: {cur_casing.dry_mass_kg:.3f} kg",
@@ -854,11 +852,10 @@ def render_config_page(state: AppState) -> ui.column:
 
                     for warn in resize_res.warnings:
                         with ui.row().classes(
-                            "w-full items-center gap-2 p-2 rounded bg-amber-50 "
-                            "border border-amber-200"
+                            f"w-full items-center gap-2 p-2 rounded {CLS_BANNER_WARN}"
                         ):
-                            ui.icon("warning_amber").classes("text-amber-700 text-sm")
-                            ui.label(warn).classes("text-xs text-amber-900")
+                            ui.icon("warning_amber").classes("text-sm")
+                            ui.label(warn).classes("text-xs")
 
             def _apply_casing_changes() -> None:
                 try:
@@ -1000,11 +997,11 @@ def render_config_page(state: AppState) -> ui.column:
         try:
             table = preview_rocket_drag_curves(rocket)
         except ValueError as exc:
-            with ui.card().classes("w-full p-4 border-l-4 border-rose-500 bg-rose-50"):
+            with ui.card().classes(f"w-full p-4 border-l-4 shadow-none {CLS_BANNER_FAIL}"):
                 ui.label("Falha ao materializar as curvas Cd(Mach)").classes(
-                    "text-sm font-semibold text-rose-900"
+                    "text-sm font-semibold"
                 )
-                ui.label(str(exc)).classes("text-xs text-rose-800")
+                ui.label(str(exc)).classes("text-xs")
             return
 
         def _on_source_change(drag_source: DragSource) -> None:
@@ -1063,10 +1060,10 @@ def render_config_page(state: AppState) -> ui.column:
         uploaded_ork: dict[str, bytes | str | None] = {"bytes": None, "filename": None}
 
         ork_dialog = ui.dialog()
-        with ork_dialog, ui.card().classes("w-full max-w-3xl p-5 gap-3"):
+        with ork_dialog, ui.card().classes(f"w-full max-w-3xl p-5 gap-3 {CLS_CARD}"):
             with ui.row().classes("w-full items-center justify-between"):
                 ui.label("Importar Foguete do OpenRocket (.ork)").classes(
-                    "text-lg font-semibold text-slate-800"
+                    f"text-lg font-semibold {CLS_TEXT}"
                 )
                 ui.button(icon="close", on_click=ork_dialog.close).props("flat round dense")
 
@@ -1091,7 +1088,7 @@ def render_config_page(state: AppState) -> ui.column:
             ).classes("w-full")
 
             ork_status_lbl = ui.label("Nenhum arquivo .ork enviado nesta sessão.").classes(
-                "text-xs text-slate-500"
+                f"text-xs {CLS_TEXT_MUTED}"
             )
 
             async def _on_ork_upload(e) -> None:  # type: ignore[no-untyped-def]
@@ -1150,10 +1147,10 @@ def render_config_page(state: AppState) -> ui.column:
                 spec = summary.rocket_spec
                 tube_count = sum(1 for c in spec.components if isinstance(c, TubeComponent))
                 pm_count = sum(1 for c in spec.components if isinstance(c, PointMassComponent))
-                with ui.card().classes("w-full p-3 bg-slate-50 border border-slate-200 gap-2"):
+                with ui.card().classes(f"w-full p-3 shadow-none {CLS_CARD_MUTED} gap-2"):
                     with ui.row().classes("w-full items-center justify-between flex-wrap gap-2"):
                         ui.label(f"Prévia: {spec.name}").classes(
-                            "text-sm font-semibold text-slate-800"
+                            f"text-sm font-semibold {CLS_TEXT}"
                         )
                         ui.badge(
                             "Cache SHA-256" if summary.from_cache else "Parse XML Novo",
@@ -1163,12 +1160,12 @@ def render_config_page(state: AppState) -> ui.column:
                         f"Massa Seca: {summary.calculated_dry_mass_kg:.3f} kg · "
                         f"CG sem motor: {summary.center_of_mass_without_motor_m:.4f} m · "
                         f"Raio: {spec.radius_m * 1000.0:.1f} mm"
-                    ).classes("text-xs text-slate-700")
+                    ).classes(f"text-xs {CLS_TEXT}")
                     ui.label(
                         f"Componentes: {tube_count} tubos/anéis · {pm_count} massas · "
                         f"{spec.fins.count} aletas · {len(spec.parachutes)} paraquedas · "
                         f"datapoints={summary.stored_datapoint_count}"
-                    ).classes("text-xs text-slate-600")
+                    ).classes(f"text-xs {CLS_TEXT_MUTED}")
                     if summary.warnings:
                         with ui.column().classes("w-full gap-1 max-h-40 overflow-y-auto"):
                             for w in summary.warnings:
@@ -1293,11 +1290,11 @@ def render_config_page(state: AppState) -> ui.column:
                     on_click=ork_dialog.open,
                 ).props("outline color=primary")
 
-        with ui.card().classes("w-full p-4 shadow-sm"):
+        with ui.card().classes(f"w-full p-4 shadow-sm {CLS_CARD}"):
             render_rocket_selector_row()
             with ui.row().classes("w-full items-center justify-between flex-wrap gap-3"):
                 ui.label("Configuração Detalhada — Foguete, Motor e Métricas").classes(
-                    "text-lg font-semibold text-slate-800"
+                    f"text-lg font-semibold {CLS_TEXT}"
                 )
                 with ui.row().classes("items-center gap-2 flex-wrap"):
                     def _use_in_session() -> None:
@@ -1362,21 +1359,63 @@ def render_config_page(state: AppState) -> ui.column:
                     on_click=_save_as_preset,
                 ).props("outline color=positive")
 
-        render_structure_summary_card()
-        render_rocket_blueprint(state)
-        render_components_section()
-        render_aero_recovery_section()
-        render_aerodynamics_section()
-        with ui.card().classes("w-full p-4 shadow-sm"):
-            ui.label("Seção E — Air Brakes (Hardware e Controle)").classes(
-                "text-base font-semibold text-slate-800 mb-3"
-            )
-            render_air_brakes_panel(state)
-        render_motor_casing_section()
+        # Sticky top workbench header: live structural summary + collapsible Blueprint SVG.
+        blueprint_visible: list[bool] = [True]
+        with ui.column().classes("w-full gap-2 lg:sticky lg:top-2 z-10 hefesto-sticky-panel pb-2"):
+            render_structure_summary_card()
+            with ui.row().classes("w-full items-center justify-end"):
+                toggle_bp_btn = ui.button(
+                    "Recolher Blueprint",
+                    icon="unfold_less",
+                ).props("flat dense size=sm color=primary")
 
-        with ui.card().classes("w-full p-4 shadow-sm"):
+            blueprint_host = ui.column().classes("w-full gap-0")
+            with blueprint_host:
+                render_rocket_blueprint(state)
+
+            def _toggle_blueprint_visibility() -> None:
+                blueprint_visible[0] = not blueprint_visible[0]
+                blueprint_host.set_visibility(blueprint_visible[0])
+                toggle_bp_btn.set_text(
+                    "Recolher Blueprint" if blueprint_visible[0] else "Expandir Blueprint"
+                )
+                toggle_bp_btn.props(
+                    f"icon={'unfold_less' if blueprint_visible[0] else 'unfold_more'}"
+                )
+
+            toggle_bp_btn.on_click(_toggle_blueprint_visibility)
+
+        with ui.card().classes(f"w-full p-3 shadow-sm {CLS_CARD}"):
+            with ui.tabs().classes("w-full") as config_tabs:
+                tab_structure = ui.tab("Estrutura", icon="view_in_ar")
+                tab_aero_rec = ui.tab("Ogiva, Aletas & Recuperação", icon="architecture")
+                tab_cd = ui.tab("Aerodinâmica (Cd)", icon="air")
+                tab_ab = ui.tab("Air Brakes", icon="compress")
+                tab_motor = ui.tab("Motor & Carcaça", icon="local_fire_department")
+                tab_mission = ui.tab("Missão & Saídas", icon="tune")
+
+            with ui.tab_panels(config_tabs, value=tab_structure).classes(
+                "w-full bg-transparent"
+            ):
+                with ui.tab_panel(tab_structure).classes("w-full p-0 pt-2"):
+                    render_components_section()
+                with ui.tab_panel(tab_aero_rec).classes("w-full p-0 pt-2"):
+                    render_aero_recovery_section()
+                with ui.tab_panel(tab_cd).classes("w-full p-0 pt-2"):
+                    render_aerodynamics_section()
+                with ui.tab_panel(tab_ab).classes("w-full p-0 pt-2"):
+                    with ui.card().classes(f"w-full p-4 shadow-sm {CLS_CARD}"):
+                        ui.label("Seção E — Air Brakes (Hardware e Controle)").classes(
+                            f"text-base font-semibold {CLS_TEXT} mb-3"
+                        )
+                        render_air_brakes_panel(state)
+                with ui.tab_panel(tab_motor).classes("w-full p-0 pt-2"):
+                    render_motor_casing_section()
+                mission_tab_panel = ui.tab_panel(tab_mission).classes("w-full p-0 pt-2")
+
+        with mission_tab_panel, ui.card().classes(f"w-full p-4 shadow-sm {CLS_CARD}"):
             ui.label("Seção C — Overrides do Motor & Métricas Visíveis").classes(
-                "text-base font-semibold text-slate-800 mb-3"
+                f"text-base font-semibold {CLS_TEXT} mb-3"
             )
             render_motor_overrides_editor(state)
 
@@ -1452,11 +1491,7 @@ def render_config_page(state: AppState) -> ui.column:
 
             mass_mode_banner = ui.label(_mass_mode_hint()).classes(
                 "w-full text-xs font-medium mt-2 p-2 rounded "
-                + (
-                    "bg-sky-50 border border-sky-200 text-sky-900"
-                    if state.mass_mode == "measured"
-                    else "bg-slate-50 border border-slate-200 text-slate-700"
-                )
+                + (CLS_BANNER_INFO if state.mass_mode == "measured" else CLS_CARD_MUTED)
             )
 
             def _on_mass_mode_change(value: object) -> None:
@@ -1468,7 +1503,7 @@ def render_config_page(state: AppState) -> ui.column:
             mass_mode_select.on_value_change(lambda e: _on_mass_mode_change(e.value))
 
             ui.label("Curvas Extraídas (OutputSelection)").classes(
-                "text-sm font-semibold text-slate-700 mt-3 mb-1"
+                f"text-sm font-semibold {CLS_TEXT} mt-3 mb-1"
             )
             with ui.grid(columns=4).classes("w-full gap-2 grid-cols-2 sm:grid-cols-4"):
                 for field_name, label_pt in _OUTPUT_FIELD_LABELS:

@@ -419,6 +419,10 @@ def build_rocket_blueprint_geometry(
             if air_brake_deployment is not None
             else air_brake_preview_deployment
         )
+        if isinstance(raw_deploy, bool) or not math.isfinite(raw_deploy):
+            raise ValueError(
+                f"air_brake_deployment must be a finite number, got {raw_deploy!r}"
+            )
         deploy_frac = max(0.0, min(1.0, float(raw_deploy)))
         max_blade_span = max(
             0.30 * rocket.radius_m,
@@ -429,7 +433,10 @@ def build_rocket_blueprint_geometry(
         blade_span = flush_span + max_blade_span * deploy_frac
         blade_half_thick = max(0.008, min(0.020, 0.14 * rocket.radius_m))
         # Place air-brake station forward of the fin set on the main body tube.
-        ab_x = min(max_body_x - 0.12, max(nose_end_x + 0.12, fins.position_m - 0.25))
+        ab_x = max(
+            blade_half_thick,
+            min(max_body_x - 0.12, max(nose_end_x + 0.12, fins.position_m - 0.25)),
+        )
         ab_x0 = max(0.0, ab_x - blade_half_thick)
         ab_x1 = ab_x + blade_half_thick
         ab_summary = (

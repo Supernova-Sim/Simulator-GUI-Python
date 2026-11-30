@@ -114,3 +114,54 @@ def test_parse_air_brake_drag_csv_rejects_adversarial_inputs(label: str, csv_tex
 def test_parse_air_brake_drag_csv_missing_file(tmp_path: Path) -> None:
     with pytest.raises(FileNotFoundError):
         parse_air_brake_drag_csv_file(tmp_path / "does_not_exist.csv")
+
+
+def test_parse_air_brake_drag_csv_unsorted_whitespace_semicolon_and_crlf() -> None:
+    # Unsorted rows + extra spaces + ';' separator + CRLF line endings.
+    raw = (
+        "# comment line\r\n"
+        "  deployment_level ; mach ; cd  \r\n"
+        "  1.0 ; 0.8 ; 1.44  \r\n"
+        "  0.0 ; 0.8 ; 0.00  \r\n"
+        "  0.5 ; 0.0 ; 0.60  \r\n"
+        "  1.0 ; 0.0 ; 1.20  \r\n"
+        "  0.0 ; 0.0 ; 0.00  \r\n"
+        "  0.5 ; 0.8 ; 0.72  \r\n"
+    )
+    rows = parse_air_brake_drag_csv_text(raw, source_name="semicolon_crlf.csv")
+    assert rows == [
+        (0.0, 0.0, 0.0),
+        (0.0, 0.8, 0.0),
+        (0.5, 0.0, 0.6),
+        (0.5, 0.8, 0.72),
+        (1.0, 0.0, 1.2),
+        (1.0, 0.8, 1.44),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("label", "csv_text"),
+    [
+        (
+            "incomplete_rectangular_grid_counts",
+            (
+                "deployment_level,mach,cd\n"
+                "0.0,0.0,0.0\n0.0,0.5,0.0\n0.0,1.0,0.0\n"
+                "1.0,0.0,1.2\n1.0,1.0,1.4\n"
+            ),
+        ),
+        (
+            "mismatched_mach_grid_values",
+            (
+                "deployment_level,mach,cd\n"
+                "0.0,0.0,0.0\n0.0,0.6,0.0\n"
+                "1.0,0.0,1.2\n1.0,0.8,1.4\n"
+            ),
+        ),
+    ],
+)
+def test_parse_air_brake_drag_csv_rejects_non_rectangular_grid(
+    label: str, csv_text: str
+) -> None:
+    with pytest.raises(ValueError, match="rectangular"):
+        parse_air_brake_drag_csv_text(csv_text, source_name=f"{label}.csv")

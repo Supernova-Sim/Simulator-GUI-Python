@@ -185,6 +185,18 @@ def _row_looks_like_text_header_3(cells: list[str]) -> bool:
     return False
 
 
+def _detect_air_brake_delimiter(text: str) -> str:
+    """Select ';' when the first non-empty, non-comment line uses ';' without ','."""
+    for raw_line in text.splitlines():
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if ";" in stripped and "," not in stripped:
+            return ";"
+        return ","
+    return ","
+
+
 def parse_air_brake_drag_csv_text(
     text: str,
     *,
@@ -195,7 +207,8 @@ def parse_air_brake_drag_csv_text(
     col_order: tuple[int, int, int] = (0, 1, 2)
     saw_data_or_header = False
 
-    reader = csv.reader(io.StringIO(text))
+    delimiter = _detect_air_brake_delimiter(text)
+    reader = csv.reader(io.StringIO(text, newline=""), delimiter=delimiter)
     for lineno, raw_row in enumerate(reader, start=1):
         cells = [cell.strip() for cell in raw_row]
         if not cells or all(cell == "" for cell in cells):
@@ -243,7 +256,7 @@ def parse_air_brake_drag_csv_text(
         rows.append((deploy, mach, cd))
 
     validated = validate_air_brake_drag_table(tuple(rows))
-    return list(validated)
+    return sorted(validated, key=lambda item: (item[0], item[1]))
 
 
 def parse_air_brake_drag_csv_file(path: Path) -> list[tuple[float, float, float]]:

@@ -14,6 +14,14 @@ from frontend.components import (
     render_simulation_metrics_summary,
 )
 from frontend.state import AppState, StateTopic
+from frontend.theme import (
+    CLS_BANNER_FAIL,
+    CLS_CARD,
+    CLS_CARD_MUTED,
+    CLS_EXPANSION,
+    CLS_TEXT,
+    CLS_TEXT_MUTED,
+)
 from hefesto.domain import RunSummary
 from hefesto.services import load_run_snapshot
 
@@ -41,22 +49,22 @@ def render_history_page(state: AppState) -> ui.column:
 
     @ui.refreshable
     def render_current_action_card() -> None:
-        with ui.card().classes("w-full p-4 shadow-sm"):
+        with ui.card().classes(f"w-full p-4 shadow-sm {CLS_CARD}"):
             with ui.row().classes("w-full items-center justify-between flex-wrap gap-3"):
                 with ui.column().classes("gap-1"):
                     ui.label("Snapshots Sob Demanda (data/runs/)").classes(
-                        "text-lg font-semibold text-slate-800"
+                        f"text-lg font-semibold {CLS_TEXT}"
                     )
                     if state.current_result is None:
                         ui.label(
                             "Nenhuma simulação ativa em memória para salvar."
-                        ).classes("text-xs text-slate-500")
+                        ).classes(f"text-xs {CLS_TEXT_MUTED}")
                     else:
                         res = state.current_result
                         ui.label(
                             f"Execução ativa: {res.run_id} · {res.mission_name} "
                             f"({res.flight.apogee_agl_m:.1f} m AGL)"
-                        ).classes("text-xs text-slate-700")
+                        ).classes(f"text-xs {CLS_TEXT}")
 
                 with ui.row().classes("items-center gap-2"):
                     save_btn = ui.button(
@@ -83,34 +91,34 @@ def render_history_page(state: AppState) -> ui.column:
 
         summaries = state.run_summaries
         if not summaries:
-            with ui.card().classes("w-full p-4 bg-slate-50 border border-slate-200 shadow-none"):
+            with ui.card().classes(f"w-full p-4 shadow-none {CLS_CARD_MUTED}"):
                 ui.label(
                     "Nenhum snapshot salvo em data/runs/. Execute uma simulação e clique em "
                     "'Salvar Snapshot Atual' quando desejar persistir."
-                ).classes("text-sm text-slate-600")
+                ).classes(f"text-sm {CLS_TEXT_MUTED}")
             return
 
         with ui.column().classes("w-full gap-2"):
             for summary in summaries:
                 badge_label, badge_color = _safety_badge(summary)
-                with ui.card().classes("w-full p-3 shadow-sm border border-slate-200"):
+                with ui.card().classes(f"w-full p-3 shadow-sm {CLS_CARD}"):
                     with ui.row().classes("w-full items-center justify-between flex-wrap gap-2"):
                         with ui.column().classes("gap-0.5"):
                             with ui.row().classes("items-center gap-2 flex-wrap"):
                                 ui.label(summary.run_id).classes(
-                                    "text-sm font-mono font-bold text-slate-800"
+                                    f"text-sm font-mono font-bold {CLS_TEXT}"
                                 )
                                 ui.badge(badge_label, color=badge_color)
                             ui.label(
                                 f"{summary.mission_name} · motor {summary.motor_name} · "
                                 f"{summary.created_at_utc:%Y-%m-%d %H:%M:%S} UTC"
-                            ).classes("text-xs text-slate-600")
+                            ).classes(f"text-xs {CLS_TEXT_MUTED}")
                             ui.label(
                                 f"Apogeu: {summary.apogee_agl_m:,.1f} m AGL · "
                                 f"Mach máx.: {summary.max_mach:.3f} · "
                                 f"Margem estática mín.: "
                                 f"{summary.min_static_margin_calibers:.2f} cal"
-                            ).classes("text-xs text-slate-700")
+                            ).classes(f"text-xs {CLS_TEXT}")
 
                         with ui.row().classes("items-center gap-2"):
                             def _load(run_id: str = summary.run_id) -> None:
@@ -169,10 +177,10 @@ def render_history_page(state: AppState) -> ui.column:
         comp_ids = state.history_state.comparison_run_ids
         if not comp_ids:
             return
-        with ui.card().classes("w-full p-4 shadow-sm border border-indigo-200"):
+        with ui.card().classes(f"w-full p-4 shadow-sm {CLS_CARD} border-indigo-200"):
             with ui.row().classes("w-full items-center justify-between flex-wrap gap-2 mb-2"):
                 ui.label("Comparação de Execuções (Com vs. Sem Air Brake)").classes(
-                    "text-base font-semibold text-slate-800"
+                    f"text-base font-semibold {CLS_TEXT}"
                 )
                 ui.button(
                     "Limpar Comparação",
@@ -191,7 +199,7 @@ def render_history_page(state: AppState) -> ui.column:
                 ui.label(
                     "Selecione mais 1 execução na lista acima para sobrepor Altitude AGL, "
                     "Velocidade Vertical e tabela de deltas."
-                ).classes("text-xs text-slate-600")
+                ).classes(f"text-xs {CLS_TEXT_MUTED}")
                 return
 
             try:
@@ -200,24 +208,24 @@ def render_history_page(state: AppState) -> ui.column:
                 render_run_comparison_panel(run_a, run_b)
             except Exception as exc:
                 ui.label(f"Falha ao carregar runs para comparação: {exc}").classes(
-                    "text-xs text-red-700"
+                    f"text-xs p-2 rounded {CLS_BANNER_FAIL}"
                 )
 
     @ui.refreshable
     def render_preview() -> None:
         if state.current_result is None:
             return
-        with ui.card().classes("w-full p-4 shadow-sm"):
+        with ui.card().classes(f"w-full p-4 shadow-sm {CLS_CARD}"):
             ui.label("Prévia do Snapshot Selecionado").classes(
-                "text-base font-semibold text-slate-800 mb-2"
+                f"text-base font-semibold {CLS_TEXT} mb-2"
             )
             render_simulation_metrics_summary(state.current_result)
             render_safety_panel(state.safety_preview)
             with ui.expansion(
                 "Auditoria da Execução (Motor, Overrides e Foguete Executados)",
                 icon="fact_check",
-                value=True,
-            ).classes("w-full mt-3 border border-slate-200 rounded"):
+                value=False,
+            ).classes(f"w-full mt-3 {CLS_EXPANSION}"):
                 with ui.column().classes("w-full p-2"):
                     render_execution_audit_panel(state.current_audit_report)
 

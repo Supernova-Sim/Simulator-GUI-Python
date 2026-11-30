@@ -6,6 +6,15 @@ from dataclasses import dataclass
 
 from nicegui import ui
 
+from frontend.theme import (
+    CLS_BANNER_FAIL,
+    CLS_BANNER_INFO,
+    CLS_BANNER_OK,
+    CLS_BANNER_WARN,
+    CLS_CARD,
+    CLS_TEXT,
+    CLS_TEXT_MUTED,
+)
 from hefesto.domain import SafetyCheck, SafetyCriterion, SafetyLimits, SafetyReport
 from hefesto.services import ServiceAlert
 
@@ -122,15 +131,15 @@ def render_safety_panel(
     title: str = "Segurança Estrutural e Balística (Não-Bloqueante)",
 ) -> ui.card:
     """Render the five fail-closed, non-blocking SafetyLimits criteria."""
-    card = ui.card().classes("w-full p-4 shadow-sm")
+    card = ui.card().classes(f"w-full p-4 shadow-sm {CLS_CARD}")
     with card:
         if report is None:
             with ui.row().classes("w-full items-center justify-between"):
-                ui.label(title).classes("text-base font-semibold text-slate-800")
+                ui.label(title).classes(f"text-base font-semibold {CLS_TEXT}")
                 ui.badge("Aguardando", color="grey")
             ui.label(
                 "Execute a balística do motor ou a simulação 6-DOF para avaliar os 5 critérios."
-            ).classes("text-sm text-slate-500 mt-1")
+            ).classes(f"text-sm {CLS_TEXT_MUTED} mt-1")
             return card
 
         rows = build_safety_rows(report)
@@ -145,7 +154,7 @@ def render_safety_panel(
                     "text-xl "
                     + ("text-emerald-600" if report.all_passed else "text-amber-600")
                 )
-                ui.label(title).classes("text-base font-semibold text-slate-800")
+                ui.label(title).classes(f"text-base font-semibold {CLS_TEXT}")
 
             with ui.row().classes("items-center gap-2"):
                 hoop_text = (
@@ -165,34 +174,37 @@ def render_safety_panel(
         ui.label(
             "Critérios fail-closed: valores ausentes ou inválidos reprovam o critério, "
             "sem bloquear a simulação de voo."
-        ).classes("text-xs text-slate-500 mt-1 mb-2")
+        ).classes(f"text-xs {CLS_TEXT_MUTED} mt-1 mb-2")
 
-        with ui.column().classes("w-full gap-2"):
+        with ui.grid(columns=3).classes(
+            "w-full gap-2 grid-cols-1 md:grid-cols-2 xl:grid-cols-3"
+        ):
             for row in rows:
                 if not row.passed:
-                    row_bg = "bg-rose-50 border-rose-200"
+                    row_bg = CLS_BANNER_FAIL
                     badge_color = "negative"
                 elif row.below_target:
-                    row_bg = "bg-amber-50 border-amber-200"
+                    row_bg = CLS_BANNER_WARN
                     badge_color = "warning"
                 else:
-                    row_bg = "bg-emerald-50 border-emerald-200"
+                    row_bg = CLS_BANNER_OK
                     badge_color = "positive"
 
-                with ui.card().classes(f"w-full p-2.5 border shadow-none {row_bg}"):
-                    with ui.row().classes("w-full items-center justify-between flex-wrap gap-2"):
-                        with ui.column().classes("gap-0"):
-                            ui.label(row.label).classes("text-sm font-semibold text-slate-800")
-                            ui.label(f"Limite: {row.formatted_limit}").classes(
-                                "text-xs text-slate-600"
-                            )
-                        with ui.row().classes("items-center gap-3"):
-                            ui.label(row.formatted_value).classes(
-                                "text-sm font-bold text-slate-900"
-                            )
-                            ui.badge(row.status_label, color=badge_color)
+                with ui.card().classes(f"w-full p-2.5 shadow-none {row_bg}"):
+                    with ui.row().classes("w-full items-start justify-between gap-2 no-wrap"):
+                        ui.label(row.label).classes(
+                            f"text-xs font-semibold leading-tight {CLS_TEXT}"
+                        )
+                        ui.badge(row.status_label, color=badge_color)
+                    with ui.row().classes("w-full items-baseline justify-between gap-2 mt-1"):
+                        ui.label(row.formatted_value).classes(f"text-sm font-bold {CLS_TEXT}")
+                        ui.label(f"Limite: {row.formatted_limit}").classes(
+                            f"text-[11px] {CLS_TEXT_MUTED}"
+                        )
                     if row.detail:
-                        ui.label(row.detail).classes("text-xs text-slate-500 mt-1")
+                        ui.label(row.detail).classes(
+                            f"text-[11px] {CLS_TEXT_MUTED} mt-1 leading-snug"
+                        )
     return card
 
 
@@ -208,36 +220,33 @@ def render_alerts_banner(
         if error_message:
             stage_label = _STAGE_LABELS_PT.get(error_stage or "", "Erro de Execução")
             is_geometry = error_stage == "geometry"
-            banner_cls = (
-                "w-full p-3 border-l-4 border-rose-600 bg-rose-50"
-                if is_geometry
-                else "w-full p-3 border-l-4 border-red-500 bg-red-50"
-            )
-            with ui.card().classes(banner_cls):
+            with ui.card().classes(f"w-full p-3 border-l-4 shadow-none {CLS_BANNER_FAIL}"):
                 with ui.row().classes("items-center gap-2"):
-                    ui.icon("gpp_bad" if is_geometry else "error").classes("text-rose-700")
-                    ui.label(stage_label).classes("text-sm font-bold text-rose-900")
-                ui.label(error_message).classes("text-sm text-rose-800 mt-1")
+                    ui.icon("gpp_bad" if is_geometry else "error")
+                    ui.label(stage_label).classes("text-sm font-bold")
+                ui.label(error_message).classes("text-sm mt-1")
 
         for alert in alerts:
             if alert.level == "error":
-                cls = "w-full p-2.5 border border-rose-200 bg-rose-50 shadow-none"
+                cls = f"w-full p-2.5 shadow-none {CLS_BANNER_FAIL}"
                 badge_color = "negative"
             elif alert.level == "warning":
-                cls = "w-full p-2.5 border border-amber-200 bg-amber-50 shadow-none"
+                cls = f"w-full p-2.5 shadow-none {CLS_BANNER_WARN}"
                 badge_color = "warning"
             else:
-                cls = "w-full p-2.5 border border-sky-200 bg-sky-50 shadow-none"
+                cls = f"w-full p-2.5 shadow-none {CLS_BANNER_INFO}"
                 badge_color = "info"
 
             with ui.card().classes(cls):
                 with ui.row().classes("items-center justify-between gap-2 flex-wrap"):
                     with ui.row().classes("items-center gap-2"):
                         ui.badge(alert.level.upper(), color=badge_color)
-                        ui.label(alert.category).classes("text-xs font-semibold text-slate-700")
+                        ui.label(alert.category).classes(f"text-xs font-semibold {CLS_TEXT}")
                     if alert.location:
-                        ui.label(f"Origem: {alert.location}").classes("text-xs text-slate-500")
-                ui.label(alert.description).classes("text-sm text-slate-800 mt-1")
+                        ui.label(f"Origem: {alert.location}").classes(
+                            f"text-xs {CLS_TEXT_MUTED}"
+                        )
+                ui.label(alert.description).classes(f"text-sm {CLS_TEXT} mt-1")
     return container
 
 
