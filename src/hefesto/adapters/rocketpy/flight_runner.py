@@ -15,6 +15,8 @@ from rocketpy import Environment, Flight, Rocket
 from hefesto.adapters.rocketpy.environment_builder import build_environment
 from hefesto.adapters.rocketpy.rocket_builder import build_rocket
 from hefesto.domain import (
+    AirBrakeControllerProtocol,
+    AirBrakeTelemetrySample,
     FlightResult,
     LaunchConfig,
     MissionSpec,
@@ -133,12 +135,35 @@ def _extract_parachute_events(
     return tuple(extracted)
 
 
+def _extract_air_brake_samples(flight: Flight) -> tuple[AirBrakeTelemetrySample, ...]:
+    """Extract typed AirBrakeTelemetrySample records from RocketPy controller observed_variables."""
+    if not getattr(flight.rocket, "air_brakes", None):
+        return ()
+    getter = getattr(flight, "get_controller_observed_variables", None)
+    if not callable(getter):
+        return ()
+    raw = getter()
+    if not raw:
+        return ()
+
+    candidates: list[object] = []
+    if isinstance(raw, list) and raw and isinstance(raw[0], list):
+        for group in raw:
+            if isinstance(group, list):
+                candidates.extend(group)
+    elif isinstance(raw, list):
+        candidates.extend(raw)
+
+    return tuple(item for item in candidates if isinstance(item, AirBrakeTelemetrySample))
+
+
 def extract_flight_result(
     flight: Flight,
     *,
     selection: OutputSelection | None = None,
     power_off_drag_curve: tuple[tuple[float, float], ...] = (),
     power_on_drag_curve: tuple[tuple[float, float], ...] = (),
+    air_brake_samples_out: list[AirBrakeTelemetrySample] | None = None,
 ) -> FlightResult:
     """Extract pure domain FlightResult metrics and selected series without leaking Flight/MPL."""
     resolved = OutputSelection.none() if selection is None else selection
@@ -171,6 +196,24 @@ def extract_flight_result(
         selected_power_off_drag_curve = tuple(power_off_drag_curve) if resolved.drag else ()
         selected_power_on_drag_curve = tuple(power_on_drag_curve) if resolved.drag else ()
         thrust_series = _extract_if(resolved.thrust, flight.net_thrust, label="thrust_series")
+
+    air_brake_samples = (
+        _extract_air_brake_samples(flight)
+        if (resolved.air_brakes or air_brake_samples_out is not None)
+        else ()
+    )
+    if air_brake_samples_out is not None:
+        air_brake_samples_out.extend(air_brake_samples)
+    if resolved.air_brakes and air_brake_samples:
+        air_brake_time_s = tuple(sample.time_s for sample in air_brake_samples)
+        air_brake_commanded = tuple(sample.commanded_deployment for sample in air_brake_samples)
+        air_brake_actual = tuple(sample.actual_deployment for sample in air_brake_samples)
+        air_brake_cd = tuple(sample.cd for sample in air_brake_samples)
+    else:
+        air_brake_time_s = ()
+        air_brake_commanded = ()
+        air_brake_actual = ()
+        air_brake_cd = ()
 
     impact_state = getattr(flight, "impact_state", None)
     has_impact = impact_state is not None and len(impact_state) > 1
@@ -306,6 +349,10 @@ def extract_flight_result(
         power_off_drag_curve=selected_power_off_drag_curve,
         power_on_drag_curve=selected_power_on_drag_curve,
         thrust_series=thrust_series,
+        air_brake_time_s=air_brake_time_s,
+        air_brake_commanded_deployment=air_brake_commanded,
+        air_brake_actual_deployment=air_brake_actual,
+        air_brake_cd=air_brake_cd,
     )
 
 
@@ -355,6 +402,8 @@ def execute_flight(
     output_selection: OutputSelection | None = None,
     power_off_drag_curve: tuple[tuple[float, float], ...] = (),
     power_on_drag_curve: tuple[tuple[float, float], ...] = (),
+    time_overshoot: bool = True,
+    air_brake_samples_out: list[AirBrakeTelemetrySample] | None = None,
 ) -> FlightResult:
     """Execute a 6-DOF RocketPy Flight and return pure FlightResult without leaking Flight."""
     with warnings.catch_warnings():
@@ -369,6 +418,7 @@ def execute_flight(
             terminate_on_apogee=launch.terminate_on_apogee,
             rtol=launch.rtol,
             ode_solver=launch.ode_solver,
+            time_overshoot=time_overshoot,
             verbose=False,
         )
     result = extract_flight_result(
@@ -376,6 +426,7 @@ def execute_flight(
         selection=output_selection,
         power_off_drag_curve=power_off_drag_curve,
         power_on_drag_curve=power_on_drag_curve,
+        air_brake_samples_out=air_brake_samples_out,
     )
     try:
         draw_b64 = _render_rocket_draw_png_b64(rocket)
@@ -397,12 +448,26 @@ def run_flight(
     *,
     prepared_rocket: PreparedRocketBuild,
     output_selection: OutputSelection | None = None,
+    air_brake_controller: AirBrakeControllerProtocol | None = None,
+    air_brake_samples_out: list[AirBrakeTelemetrySample] | None = None,
 ) -> FlightResult:
     """Build Environment and Rocket from a PreparedRocketBuild DTO and execute 6-DOF flight."""
     environment = build_environment(
         mission.environment, atmosphere_path, isa=mission.atmosphere
     )
-    rocket = build_rocket(prepared_rocket)
+    rocket = (
+        build_rocket(prepared_rocket)
+        if air_brake_controller is None
+        else build_rocket(prepared_rocket, air_brake_controller=air_brake_controller)
+    )
+    time_overshoot = (
+        prepared_rocket.air_brakes_control.time_overshoot
+        if (
+            prepared_rocket.air_brakes_control is not None
+            and prepared_rocket.air_brakes_control.enabled
+        )
+        else True
+    )
     return execute_flight(
         rocket,
         environment,
@@ -410,6 +475,8 @@ def run_flight(
         output_selection=output_selection,
         power_off_drag_curve=prepared_rocket.power_off_drag_curve,
         power_on_drag_curve=prepared_rocket.power_on_drag_curve,
+        time_overshoot=time_overshoot,
+        air_brake_samples_out=air_brake_samples_out,
     )
 
 

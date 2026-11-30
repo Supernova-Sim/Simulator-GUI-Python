@@ -10,6 +10,12 @@ from uuid import uuid4
 
 from hefesto.adapters import DragModelProtocol, run_flight
 from hefesto.domain import (
+    AirBrakeAnalyticalDragSpec,
+    AirBrakeConstantDragSpec,
+    AirBrakeControlSpec,
+    AirBrakeCsvTableDragSpec,
+    AirBrakeHardwareSpec,
+    AirBrakeTelemetrySample,
     AssetCategory,
     BallisticsResult,
     DragCurveSpec,
@@ -30,6 +36,10 @@ from hefesto.domain import (
     SimulationResult,
 )
 from hefesto.physics import (
+    DeterministicAirBrakeController,
+    build_constant_air_brake_drag_table,
+    compute_air_brake_normal_force_n,
+    compute_analytical_air_brake_drag_table,
     derive_dry_mass,
     derive_effective_grain_geometry,
     derive_rocket_structure,
@@ -54,6 +64,7 @@ from hefesto.services.motor_service import (
     run_motor_ballistics_for_preset,
 )
 from hefesto.services.rocket_service import build_rocket_spec
+from hefesto.storage import parse_air_brake_drag_csv_file
 
 _MOTOR_COORDINATE_SYSTEM = "nozzle_to_combustion_chamber"
 _ROCKET_COORDINATE_SYSTEM = "nose_to_tail"
@@ -129,6 +140,39 @@ def prepare_motor_build(
     )
 
 
+def _resolve_air_brake_drag_table(
+    hardware: AirBrakeHardwareSpec,
+    *,
+    repo_root: Path | str | None = None,
+) -> tuple[tuple[float, float, float], ...]:
+    """Resolve AirBrakeHardwareSpec.drag_model into an in-memory 2D (deploy, mach, cd) table."""
+    drag_model = hardware.drag_model
+    if isinstance(drag_model, AirBrakeConstantDragSpec):
+        return build_constant_air_brake_drag_table(
+            drag_model, override_rocket_drag=hardware.override_rocket_drag
+        )
+    if isinstance(drag_model, AirBrakeAnalyticalDragSpec):
+        return compute_analytical_air_brake_drag_table(
+            drag_model, override_rocket_drag=hardware.override_rocket_drag
+        )
+    if isinstance(drag_model, AirBrakeCsvTableDragSpec):
+        if drag_model.points:
+            return drag_model.points
+        if drag_model.asset_name is None:
+            raise SimulationServiceError(
+                "AirBrakeCsvTableDragSpec requires inline points or a relative asset_name",
+                stage="air_brakes",
+            )
+        csv_path = resolve_asset_path(
+            AssetCategory.DRAG, drag_model.asset_name, repo_root=repo_root
+        )
+        return tuple(parse_air_brake_drag_csv_file(csv_path))
+    raise SimulationServiceError(
+        f"Unsupported air-brake drag_model: {drag_model!r}",
+        stage="air_brakes",
+    )
+
+
 def prepare_rocket_build(
     rocket: RocketSpec,
     *,
@@ -138,6 +182,8 @@ def prepare_rocket_build(
     thrust_factor: float = 1.0,
     dry_mass_kg: float | None = None,
     drag_model: DragModelProtocol | None = None,
+    air_brakes_control: AirBrakeControlSpec | None = None,
+    repo_root: Path | str | None = None,
 ) -> PreparedRocketBuild:
     """Resolve mass, inertia, drag curves, and motor geometry via hefesto.physics."""
     if rocket.coordinate_system != _ROCKET_COORDINATE_SYSTEM:
@@ -201,6 +247,17 @@ def prepare_rocket_build(
             drag_model.power_on_curve(), factor=factor, label="power_on_drag"
         )
 
+    air_brakes_drag_table: tuple[tuple[float, float, float], ...] = ()
+    if air_brakes_control is not None and air_brakes_control.enabled:
+        if rocket.air_brakes is None:
+            raise SimulationServiceError(
+                "Air brakes control is enabled, but rocket.air_brakes hardware is not configured",
+                stage="air_brakes",
+            )
+        air_brakes_drag_table = _resolve_air_brake_drag_table(
+            rocket.air_brakes, repo_root=repo_root
+        )
+
     return PreparedRocketBuild(
         rocket=rocket,
         motor_build=motor_build,
@@ -211,6 +268,9 @@ def prepare_rocket_build(
         power_on_drag_curve=power_on_curve,
         fin_geometry_mode=fin_geometry_mode,
         mass_mode=resolved_mass_mode,
+        air_brakes_hardware=rocket.air_brakes,
+        air_brakes_control=air_brakes_control,
+        air_brakes_drag_table=air_brakes_drag_table,
     )
 
 
@@ -309,6 +369,7 @@ def build_mission_from_preset(
         launch=mission_preset.launch,
         safety_limits=safety_limits,
         atmosphere=mission_preset.atmosphere,
+        air_brakes_control=mission_preset.air_brakes_control,
     )
 
 
@@ -411,7 +472,23 @@ def run_deterministic(
         fin_geometry_mode=config.fin_geometry_mode,
         drag_factor=config.drag_factor,
         thrust_factor=config.thrust_factor,
+        air_brakes_control=resolved_mission.air_brakes_control,
+        repo_root=repo_root,
     )
+
+    air_brake_controller: DeterministicAirBrakeController | None = None
+    air_brake_samples: list[AirBrakeTelemetrySample] | None = None
+    if (
+        prepared_rocket.air_brakes_control is not None
+        and prepared_rocket.air_brakes_control.enabled
+        and prepared_rocket.air_brakes_hardware is not None
+    ):
+        air_brake_controller = DeterministicAirBrakeController(
+            prepared_rocket.air_brakes_control,
+            prepared_rocket.air_brakes_hardware.actuator,
+            burnout_time_s=float(resolved_motor.burn_time_s[1]),
+        )
+        air_brake_samples = []
 
     try:
         flight_result = run_flight(
@@ -419,6 +496,8 @@ def run_deterministic(
             atmosphere_path,
             prepared_rocket=prepared_rocket,
             output_selection=config.output_selection,
+            air_brake_controller=air_brake_controller,
+            air_brake_samples_out=air_brake_samples,
         )
     except GeometryValidationError:
         raise
@@ -427,6 +506,22 @@ def run_deterministic(
             f"Flight simulation failed for '{mission.name}': {exc}",
             stage="flight",
         ) from exc
+
+    if air_brake_samples and prepared_rocket.air_brakes_hardware is not None:
+        ref_area_m2 = prepared_rocket.air_brakes_hardware.reference_area_m2
+        max_normal_force_n = max(
+            compute_air_brake_normal_force_n(
+                air_density_kg_m3=sample.air_density_kg_m3,
+                speed_m_s=sample.speed_m_s,
+                reference_area_m2=ref_area_m2,
+                cd=sample.cd,
+                deployment_level=sample.actual_deployment,
+            )
+            for sample in air_brake_samples
+        )
+        flight_result = flight_result.model_copy(
+            update={"air_brake_max_normal_force_n": max_normal_force_n}
+        )
 
     created_at_utc = datetime.now(UTC)
     run_id = f"run_{created_at_utc:%Y%m%dT%H%M%SZ}_{uuid4().hex[:8]}"

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from hefesto.adapters.rocketpy.air_brakes_builder import attach_air_brakes
 from hefesto.adapters.rocketpy.environment_builder import (
     build_environment,
     build_netcdf_dictionary,
@@ -17,6 +18,7 @@ from hefesto.adapters.rocketpy.rocket_builder import build_rocket
 
 __all__ = [
     "OutputSelection",
+    "attach_air_brakes",
     "build_environment",
     "build_netcdf_dictionary",
     "build_rocket",

@@ -20,6 +20,23 @@ from hefesto.domain.aerodynamics import (
     SurfaceFinish,
     validate_nose_cone_shell_thickness,
 )
+from hefesto.domain.air_brakes import (
+    AirBrakeActuatorSpec,
+    AirBrakeAnalyticalDragSpec,
+    AirBrakeConstantDragSpec,
+    AirBrakeControllerProtocol,
+    AirBrakeControlSpec,
+    AirBrakeControlStrategy,
+    AirBrakeCsvTableDragSpec,
+    AirBrakeDragModel,
+    AirBrakeHardwareSpec,
+    AirBrakeStepInput,
+    AirBrakeStepOutput,
+    AirBrakeTelemetrySample,
+    ConstantDeploymentStrategy,
+    ScheduledDeploymentStrategy,
+    validate_air_brake_drag_table,
+)
 from hefesto.domain.components import (
     FinComponent,
     PointMassComponent,
@@ -102,6 +119,18 @@ from hefesto.domain.safety import (
 )
 
 __all__ = [
+    "AirBrakeActuatorSpec",
+    "AirBrakeAnalyticalDragSpec",
+    "AirBrakeConstantDragSpec",
+    "AirBrakeControlSpec",
+    "AirBrakeControlStrategy",
+    "AirBrakeControllerProtocol",
+    "AirBrakeCsvTableDragSpec",
+    "AirBrakeDragModel",
+    "AirBrakeHardwareSpec",
+    "AirBrakeStepInput",
+    "AirBrakeStepOutput",
+    "AirBrakeTelemetrySample",
     "AppliedOverrideAudit",
     "AssetCategory",
     "AssetEntry",
@@ -110,6 +139,7 @@ __all__ = [
     "CasingScalingMode",
     "CatalogDatabaseInspection",
     "CatalogOverview",
+    "ConstantDeploymentStrategy",
     "DragCurveSpec",
     "DragCurveTable",
     "DragSource",
@@ -171,10 +201,12 @@ __all__ = [
     "SafetyReport",
     "SavedMotorInspection",
     "SavedRocketInspection",
+    "ScheduledDeploymentStrategy",
     "SURFACE_ROUGHNESS_M",
     "SimulationConfig",
     "SimulationResult",
     "SurfaceFinish",
     "TubeComponent",
+    "validate_air_brake_drag_table",
     "validate_nose_cone_shell_thickness",
 ]

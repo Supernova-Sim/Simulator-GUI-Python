@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator, model_validator
 
 from hefesto.domain._validators import (
     require_burn_time,
@@ -164,6 +164,11 @@ class FlightResult(BaseModel):
     power_off_drag_curve: tuple[tuple[float, float], ...] = ()
     power_on_drag_curve: tuple[tuple[float, float], ...] = ()
     thrust_series: tuple[tuple[float, float], ...] = ()
+    air_brake_time_s: tuple[float, ...] = ()
+    air_brake_commanded_deployment: tuple[float, ...] = ()
+    air_brake_actual_deployment: tuple[float, ...] = ()
+    air_brake_cd: tuple[float, ...] = ()
+    air_brake_max_normal_force_n: float | None = Field(default=None, ge=0.0)
     rocket_draw_png_b64: str | None = None
 
     @field_validator(
@@ -204,6 +209,24 @@ class FlightResult(BaseModel):
             min_y=0.0,
             strict_x=True,
         )
+
+    @model_validator(mode="after")
+    def _validate_air_brake_telemetry_lengths(self) -> FlightResult:
+        lengths = {
+            len(self.air_brake_time_s),
+            len(self.air_brake_commanded_deployment),
+            len(self.air_brake_actual_deployment),
+            len(self.air_brake_cd),
+        }
+        if len(lengths) > 1:
+            raise ValueError(
+                "Air brake telemetry tuples must have identical lengths, got "
+                f"time={len(self.air_brake_time_s)}, "
+                f"commanded={len(self.air_brake_commanded_deployment)}, "
+                f"actual={len(self.air_brake_actual_deployment)}, "
+                f"cd={len(self.air_brake_cd)}"
+            )
+        return self
 
 
 class RunSummary(BaseModel):

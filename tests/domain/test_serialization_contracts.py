@@ -12,6 +12,14 @@ import pytest
 from pydantic import BaseModel, ValidationError
 
 from hefesto.domain import (
+    AirBrakeActuatorSpec,
+    AirBrakeAnalyticalDragSpec,
+    AirBrakeConstantDragSpec,
+    AirBrakeControlSpec,
+    AirBrakeCsvTableDragSpec,
+    AirBrakeDragModel,
+    AirBrakeHardwareSpec,
+    ConstantDeploymentStrategy,
     DragCurveSpec,
     DragSource,
     EnvironmentSpec,
@@ -41,12 +49,13 @@ from hefesto.domain import (
     RocketPreset,
     RocketSpec,
     SafetyLimits,
+    ScheduledDeploymentStrategy,
     SimulationConfig,
     SimulationResult,
     TubeComponent,
 )
 from hefesto.services import prepare_motor_build, prepare_rocket_build
-from hefesto.storage import RunStore, resolve_storage_paths
+from hefesto.storage import CatalogStore, RunStore, resolve_storage_paths
 
 
 def _make_motor() -> MotorSpec:
@@ -383,3 +392,96 @@ def test_run_store_rejects_corrupt_extra_and_non_finite_snapshots(tmp_path: Path
     listing = store.list_runs_report()
     assert [s.run_id for s in listing.summaries] == ["run_contract_001"]
     assert set(listing.invalid_snapshots) == {"run_extra.json", "run_nan.json"}
+
+
+@pytest.mark.parametrize(
+    "drag_model",
+    [
+        AirBrakeConstantDragSpec(cd=1.25),
+        AirBrakeAnalyticalDragSpec(cd_max=1.28, compressibility_factor=0.15),
+        AirBrakeCsvTableDragSpec(
+            points=(
+                (0.0, 0.0, 0.0),
+                (0.0, 1.0, 0.0),
+                (0.5, 0.0, 0.6),
+                (0.5, 1.0, 0.7),
+                (1.0, 0.0, 1.2),
+                (1.0, 1.0, 1.4),
+            )
+        ),
+    ],
+    ids=["constant_drag", "analytical_drag", "csv_table_drag"],
+)
+@pytest.mark.parametrize(
+    "control_spec",
+    [
+        AirBrakeControlSpec(
+            enabled=True,
+            sampling_rate_hz=20.0,
+            time_overshoot=True,
+            deploy_after_burnout_s=0.3,
+            max_deploy_mach=0.80,
+            min_deploy_altitude_m=100.0,
+            strategy=ConstantDeploymentStrategy(deployment_level=0.5),
+        ),
+        AirBrakeControlSpec(
+            enabled=True,
+            sampling_rate_hz=25.0,
+            time_overshoot=False,
+            deploy_after_burnout_s=0.2,
+            max_deploy_mach=0.85,
+            min_deploy_altitude_m=50.0,
+            strategy=ScheduledDeploymentStrategy(points=((3.0, 0.0), (5.0, 0.8), (12.0, 0.2))),
+        ),
+    ],
+    ids=["constant_strategy", "scheduled_strategy"],
+)
+def test_air_brakes_specs_and_prepared_build_pickle_and_json_roundtrip(
+    drag_model: AirBrakeDragModel,
+    control_spec: AirBrakeControlSpec,
+) -> None:
+    hardware = AirBrakeHardwareSpec(
+        name="HefestoAirBrakes",
+        reference_area_m2=0.008,
+        override_rocket_drag=False,
+        drag_model=drag_model,
+        actuator=AirBrakeActuatorSpec(max_rate_per_s=2.5, dead_time_s=0.05, clamp=True),
+    )
+    rocket = _make_rocket(
+        drag_source="legacy_csv", dry_mass_override_kg=None
+    ).model_copy(update={"air_brakes": hardware})
+    env, isa = _make_environment("isa")
+    mission = MissionSpec(
+        name="air_brakes_contract_mission",
+        rocket=rocket,
+        environment=env,
+        atmosphere=isa,
+        air_brakes_control=control_spec,
+    )
+    config = SimulationConfig(mission=mission)
+    prepared = prepare_rocket_build(rocket, air_brakes_control=control_spec)
+
+    for obj in (hardware, control_spec, config, prepared):
+        assert pickle.loads(pickle.dumps(obj)) == obj
+        cls = type(obj)
+        assert cls.model_validate_json(obj.model_dump_json()) == obj
+
+
+def test_existing_catalog_jsons_and_legacy_output_selection_remain_backward_compatible() -> None:
+    store = CatalogStore()
+    for rocket_id in store.list_rockets():
+        preset = store.load_rocket(rocket_id)
+        assert preset.air_brakes is None
+    for mission_id in store.list_missions():
+        preset = store.load_mission(mission_id)
+        assert preset.air_brakes_control is None
+
+    # Legacy OutputSelection JSON without "air_brakes" must deserialize cleanly.
+    legacy_selection = OutputSelection.model_validate_json(
+        '{"x": false, "y": false, "altitude_agl": true, "speed": false, '
+        '"vertical_velocity": false, "acceleration": false, "mach": true, '
+        '"cg": false, "cp": false, "static_margin": false, "drag": false, "thrust": false}'
+    )
+    assert legacy_selection.altitude_agl is True
+    assert legacy_selection.air_brakes is True
+

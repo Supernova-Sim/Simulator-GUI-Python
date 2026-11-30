@@ -20,6 +20,11 @@ from hefesto.domain.aerodynamics import (
     RailButtonsSpec,
     SurfaceFinish,
 )
+from hefesto.domain.air_brakes import (
+    AirBrakeControlSpec,
+    AirBrakeHardwareSpec,
+    validate_air_brake_drag_table,
+)
 from hefesto.domain.components import RocketComponent
 from hefesto.domain.motor import MotorSpec
 
@@ -49,6 +54,7 @@ class RocketSpec(BaseModel):
     motor: MotorSpec
     drag_source: DragSource = "legacy_csv"
     surface_finish: SurfaceFinish = SurfaceFinish.REGULAR
+    air_brakes: AirBrakeHardwareSpec | None = None
 
     @field_validator("name")
     @classmethod
@@ -115,6 +121,18 @@ class PreparedRocketBuild(BaseModel):
     power_on_drag_curve: tuple[tuple[float, float], ...]
     fin_geometry_mode: FinGeometryMode = "freeform"
     mass_mode: MassMode = "calculated"
+    air_brakes_hardware: AirBrakeHardwareSpec | None = None
+    air_brakes_control: AirBrakeControlSpec | None = None
+    air_brakes_drag_table: tuple[tuple[float, float, float], ...] = ()
+
+    @field_validator("air_brakes_drag_table")
+    @classmethod
+    def _validate_air_brakes_drag_table(
+        cls, value: tuple[tuple[float, float, float], ...]
+    ) -> tuple[tuple[float, float, float], ...]:
+        if not value:
+            return ()
+        return validate_air_brake_drag_table(value)
 
     @field_validator("inertia_kg_m2")
     @classmethod

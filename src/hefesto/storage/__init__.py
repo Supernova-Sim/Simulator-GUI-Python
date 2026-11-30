@@ -10,7 +10,10 @@ from __future__ import annotations
 from hefesto.storage.asset_store import ASSET_EXTENSION_WHITELIST, AssetStore
 from hefesto.storage.catalog_store import CatalogStore
 from hefesto.storage.file_parsers import (
+    load_air_brake_drag_table,
     load_drag_curve,
+    parse_air_brake_drag_csv_file,
+    parse_air_brake_drag_csv_text,
     parse_csv_curve,
     parse_csv_text,
     parse_eng_file,
@@ -37,7 +40,10 @@ __all__ = [
     "atomic_write_bytes",
     "atomic_write_text",
     "get_repo_root",
+    "load_air_brake_drag_table",
     "load_drag_curve",
+    "parse_air_brake_drag_csv_file",
+    "parse_air_brake_drag_csv_text",
     "parse_csv_curve",
     "parse_csv_text",
     "parse_eng_file",

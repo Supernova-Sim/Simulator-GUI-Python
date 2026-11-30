@@ -8,8 +8,10 @@ from typing import Final
 
 from rocketpy import Function, Rocket, SolidMotor
 
+from hefesto.adapters.rocketpy.air_brakes_builder import attach_air_brakes
 from hefesto.adapters.rocketpy.motor_builder import build_solid_motor
 from hefesto.domain import (
+    AirBrakeControllerProtocol,
     FinGeometryMode,
     FinSetSpec,
     GeometryValidationError,
@@ -115,6 +117,7 @@ def build_rocket(
     prepared: PreparedRocketBuild,
     *,
     motor: SolidMotor | None = None,
+    air_brake_controller: AirBrakeControllerProtocol | None = None,
 ) -> Rocket:
     """Assemble a RocketPy Rocket in nose_to_tail orientation from a PreparedRocketBuild."""
     rocket = prepared.rocket
@@ -171,6 +174,14 @@ def build_rocket(
         )
 
     rkt.add_motor(resolved_motor, position=rocket.motor_position_m)
+
+    if prepared.air_brakes_control is not None and prepared.air_brakes_control.enabled:
+        if air_brake_controller is None:
+            raise ValueError(
+                "air_brake_controller is required when air_brakes_control.enabled is True"
+            )
+        attach_air_brakes(rkt, prepared, air_brake_controller)
+
     return rkt
 
 

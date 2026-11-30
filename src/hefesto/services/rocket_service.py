@@ -433,6 +433,7 @@ def build_rocket_spec(
         motor=resolved_motor,
         drag_source=preset.drag_source,
         surface_finish=preset.surface_finish,
+        air_brakes=preset.air_brakes,
     )
     if rocket.drag_source == "analytical":
         return with_analytical_drag(rocket)
@@ -613,6 +614,7 @@ def rocket_preset_from_spec(
         drag_source=rocket.drag_source,
         surface_finish=rocket.surface_finish,
         drag_table=resolved_drag_table,
+        air_brakes=rocket.air_brakes,
     )
 
 

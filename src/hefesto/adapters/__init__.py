@@ -39,6 +39,7 @@ from hefesto.adapters.openrocket import (
 )
 from hefesto.adapters.rocketpy import (
     OutputSelection,
+    attach_air_brakes,
     build_environment,
     build_netcdf_dictionary,
     build_rocket,
@@ -64,6 +65,7 @@ __all__ = [
     "PropertyConstraint",
     "PropertyKind",
     "apply_overrides_to_props",
+    "attach_air_brakes",
     "build_environment",
     "build_netcdf_dictionary",
     "build_rocket",
