@@ -130,6 +130,7 @@ class SimulationRunState:
             editor_state.motor_overrides,
             editor_state.output_selection,
             editor_state.working_rocket_spec,
+            editor_state.air_brakes_control,
         )
 
     def motor_check_signature(
@@ -254,6 +255,7 @@ class SimulationRunState:
             output_selection=editor_state.output_selection,
             rocket_spec=editor_state.working_rocket_spec,
             rocket_preset_id=catalog_state.selected_rocket_id,
+            air_brakes_control=editor_state.air_brakes_control,
             repo_root=self.repo_root,
         )
         mission = base_config.mission

@@ -9,11 +9,13 @@ from nicegui import context, ui
 from frontend.components import (
     render_alerts_banner,
     render_execution_audit_panel,
+    render_run_comparison_panel,
     render_safety_panel,
     render_simulation_metrics_summary,
 )
 from frontend.state import AppState, StateTopic
 from hefesto.domain import RunSummary
+from hefesto.services import load_run_snapshot
 
 
 def _attach_client_cleanup(unsubscribe: Callable[[], None]) -> None:
@@ -134,6 +136,22 @@ def render_history_page(state: AppState) -> ui.column:
                                 elif state.last_error:
                                     ui.notify(state.last_error, type="negative")
 
+                            def _toggle_compare(run_id: str = summary.run_id) -> None:
+                                try:
+                                    state.history_state.toggle_comparison(run_id)
+                                    state.notify(StateTopic.HISTORY)
+                                except ValueError as exc:
+                                    ui.notify(str(exc), type="warning")
+
+                            is_compared = summary.run_id in state.history_state.comparison_run_ids
+                            ui.button(
+                                "Comparando" if is_compared else "Comparar",
+                                icon="compare_arrows",
+                                on_click=_toggle_compare,
+                            ).props(
+                                f"{'color=secondary' if is_compared else 'outline color=secondary'}"
+                                " size=sm"
+                            )
                             ui.button("Carregar", icon="download", on_click=_load).props(
                                 "outline color=primary size=sm"
                             )
@@ -145,6 +163,45 @@ def render_history_page(state: AppState) -> ui.column:
                             ui.button("Excluir", icon="delete", on_click=_delete).props(
                                 "flat color=negative size=sm"
                             )
+
+    @ui.refreshable
+    def render_comparison_section() -> None:
+        comp_ids = state.history_state.comparison_run_ids
+        if not comp_ids:
+            return
+        with ui.card().classes("w-full p-4 shadow-sm border border-indigo-200"):
+            with ui.row().classes("w-full items-center justify-between flex-wrap gap-2 mb-2"):
+                ui.label("Comparação de Execuções (Com vs. Sem Air Brake)").classes(
+                    "text-base font-semibold text-slate-800"
+                )
+                ui.button(
+                    "Limpar Comparação",
+                    icon="clear_all",
+                    on_click=lambda: (
+                        state.history_state.clear_comparison(),
+                        state.notify(StateTopic.HISTORY),
+                    ),
+                ).props("flat dense color=grey size=sm")
+
+            with ui.row().classes("items-center gap-2 flex-wrap mb-2"):
+                for idx, rid in enumerate(comp_ids, start=1):
+                    ui.badge(f"Run {idx}: {rid}", color="secondary")
+
+            if len(comp_ids) < 2:
+                ui.label(
+                    "Selecione mais 1 execução na lista acima para sobrepor Altitude AGL, "
+                    "Velocidade Vertical e tabela de deltas."
+                ).classes("text-xs text-slate-600")
+                return
+
+            try:
+                run_a = load_run_snapshot(comp_ids[0], repo_root=state.repo_root)
+                run_b = load_run_snapshot(comp_ids[1], repo_root=state.repo_root)
+                render_run_comparison_panel(run_a, run_b)
+            except Exception as exc:
+                ui.label(f"Falha ao carregar runs para comparação: {exc}").classes(
+                    "text-xs text-red-700"
+                )
 
     @ui.refreshable
     def render_preview() -> None:
@@ -176,11 +233,13 @@ def render_history_page(state: AppState) -> ui.column:
 
     with root:
         render_current_action_card()
+        render_comparison_section()
         render_snapshots_list()
         render_preview()
 
     def _sync_history() -> None:
         render_current_action_card.refresh()
+        render_comparison_section.refresh()
         render_snapshots_list.refresh()
         render_preview.refresh()
 

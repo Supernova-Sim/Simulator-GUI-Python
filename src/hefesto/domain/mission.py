@@ -303,7 +303,7 @@ class OutputSelection(BaseModel):
     static_margin: bool = False
     drag: bool = False
     thrust: bool = False
-    air_brakes: bool = True
+    air_brakes: bool = False
 
     @classmethod
     def all(cls) -> OutputSelection:

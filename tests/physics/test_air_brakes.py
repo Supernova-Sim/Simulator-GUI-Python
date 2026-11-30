@@ -15,14 +15,18 @@ from hefesto.domain import (
     AirBrakeStepInput,
     ConstantDeploymentStrategy,
     ScheduledDeploymentStrategy,
+    TargetApogeeStrategy,
 )
 from hefesto.physics import (
+    STANDARD_GRAVITY_M_S2,
     DeterministicAirBrakeController,
     build_constant_air_brake_drag_table,
     compute_air_brake_normal_force_n,
     compute_analytical_air_brake_drag_table,
     evaluate_air_brake_interlocks,
     evaluate_scheduled_deployment,
+    interpolate_air_brake_base_cd,
+    predict_ballistic_apogee_agl_m,
     step_air_brake_actuator,
 )
 
@@ -209,3 +213,182 @@ def test_deterministic_controller_scheduled_strategy() -> None:
     assert out_mid.interlock_active is False
     assert out_mid.commanded_deployment == pytest.approx(0.4)
     assert out_mid.actual_deployment == pytest.approx(0.4)
+
+
+def test_compute_air_brake_normal_force_override_vs_additive() -> None:
+    q = 0.5 * 1.225 * (180.0**2)
+    area = 0.02
+
+    # Additive mode (override_rocket_drag=False): uses cd directly.
+    f_add = compute_air_brake_normal_force_n(
+        1.225, 180.0, area, 0.90, 0.5, override_rocket_drag=False, base_cd=0.45
+    )
+    assert f_add == pytest.approx(q * area * 0.90)
+
+    # Override mode (override_rocket_drag=True): subtracts base_cd clamped at 0.
+    f_ovr = compute_air_brake_normal_force_n(
+        1.225, 180.0, area, 0.90, 0.5, override_rocket_drag=True, base_cd=0.45
+    )
+    assert f_ovr == pytest.approx(q * area * 0.45)
+
+    # When cd_total < base_cd, delta_cd clamps to 0.0.
+    f_clamped = compute_air_brake_normal_force_n(
+        1.225, 180.0, area, 0.40, 0.5, override_rocket_drag=True, base_cd=0.45
+    )
+    assert f_clamped == 0.0
+
+    # Interpolator extracts baseline deployment=0.0 slice accurately.
+    table = (
+        (0.0, 0.0, 0.40),
+        (0.0, 1.0, 0.60),
+        (1.0, 0.0, 1.20),
+        (1.0, 1.0, 1.50),
+    )
+    assert interpolate_air_brake_base_cd(table, 0.5) == pytest.approx(0.50)
+
+
+def test_predict_ballistic_apogee_agl_m_physics_invariants() -> None:
+    # Descent or zero vertical speed returns current altitude immediately.
+    assert (
+        predict_ballistic_apogee_agl_m(
+            altitude_agl_m=1200.0,
+            vertical_speed_m_s=0.0,
+            speed_m_s=15.0,
+            air_density_kg_m3=1.0,
+            dry_mass_kg=20.0,
+            rocket_reference_area_m2=0.02,
+            base_cd=0.5,
+        )
+        == 1200.0
+    )
+    assert (
+        predict_ballistic_apogee_agl_m(
+            altitude_agl_m=1200.0,
+            vertical_speed_m_s=-25.0,
+            speed_m_s=25.0,
+            air_density_kg_m3=1.0,
+            dry_mass_kg=20.0,
+            rocket_reference_area_m2=0.02,
+            base_cd=0.5,
+        )
+        == 1200.0
+    )
+
+    # Zero drag reproduces exact vacuum ballistic apogee h + vz^2 / (2g).
+    vz = 200.0
+    expected_vacuum = 500.0 + (vz * vz) / (2.0 * STANDARD_GRAVITY_M_S2)
+    vacuum_pred = predict_ballistic_apogee_agl_m(
+        altitude_agl_m=500.0,
+        vertical_speed_m_s=vz,
+        speed_m_s=vz,
+        air_density_kg_m3=1.225,
+        dry_mass_kg=20.0,
+        rocket_reference_area_m2=0.02,
+        base_cd=0.0,
+    )
+    assert vacuum_pred == pytest.approx(expected_vacuum, rel=1e-12)
+
+    # Positive drag predicts apogee strictly lower than vacuum apogee.
+    drag_pred = predict_ballistic_apogee_agl_m(
+        altitude_agl_m=500.0,
+        vertical_speed_m_s=vz,
+        speed_m_s=vz,
+        air_density_kg_m3=1.225,
+        dry_mass_kg=20.0,
+        rocket_reference_area_m2=0.02,
+        base_cd=0.5,
+    )
+    assert 500.0 < drag_pred < expected_vacuum
+
+
+def test_target_apogee_controller_response_deadband_anti_windup_and_retract() -> None:
+    control = AirBrakeControlSpec(
+        enabled=True,
+        deploy_after_burnout_s=0.0,
+        max_deploy_mach=0.95,
+        min_deploy_altitude_m=0.0,
+        strategy=TargetApogeeStrategy(
+            target_apogee_m=1000.0,
+            kp=0.01,
+            ki=0.02,
+            kd=0.0,
+            deadband_m=5.0,
+            integral_limit=0.5,
+            retract_on_descent=True,
+        ),
+    )
+    actuator = AirBrakeActuatorSpec(max_rate_per_s=2.0, dead_time_s=0.0)
+    ctrl = DeterministicAirBrakeController(
+        control,
+        actuator,
+        burnout_time_s=0.0,
+        dry_mass_kg=20.0,
+        rocket_reference_area_m2=0.02,
+        base_cd_curve=((0.0, 0.0), (1.0, 0.0)),  # Zero drag for exact predictable apogee.
+    )
+
+    # 1. Predicted apogee > target (800 + 100^2/(2g) ~= 1310 m > 1000 m) -> opens (slew-limited).
+    out_open = ctrl.step(
+        AirBrakeStepInput(
+            time_s=1.0,
+            dt_s=0.1,
+            altitude_agl_m=800.0,
+            speed_m_s=100.0,
+            mach=0.3,
+            current_deployment=0.0,
+            vertical_speed_m_s=100.0,
+            air_density_kg_m3=1.225,
+        )
+    )
+    assert out_open.commanded_deployment == pytest.approx(1.0)
+    assert out_open.actual_deployment == pytest.approx(0.2)
+    # Anti-windup: saturated high with positive error must NOT grow integral.
+    assert ctrl._integral_error == pytest.approx(0.0)
+
+    # 2. Inside deadband (|predicted - 1000| <= 5 m): holds previous command (1.0).
+    vz_on_target = math.sqrt(2.0 * STANDARD_GRAVITY_M_S2 * 200.0)  # 800 + 200 = 1000 m
+    out_dead = ctrl.step(
+        AirBrakeStepInput(
+            time_s=1.1,
+            dt_s=0.1,
+            altitude_agl_m=800.0,
+            speed_m_s=vz_on_target,
+            mach=0.2,
+            current_deployment=out_open.actual_deployment,
+            vertical_speed_m_s=vz_on_target,
+            air_density_kg_m3=1.225,
+        )
+    )
+    assert out_dead.commanded_deployment == pytest.approx(1.0)
+
+    # 3. Predicted apogee < target (800 + 20^2/(2g) ~= 820 m < 1000 m) -> closes.
+    out_close = ctrl.step(
+        AirBrakeStepInput(
+            time_s=1.2,
+            dt_s=0.1,
+            altitude_agl_m=800.0,
+            speed_m_s=20.0,
+            mach=0.06,
+            current_deployment=out_dead.actual_deployment,
+            vertical_speed_m_s=20.0,
+            air_density_kg_m3=1.225,
+        )
+    )
+    assert out_close.commanded_deployment == pytest.approx(0.0)
+    assert out_close.actual_deployment < out_dead.actual_deployment
+
+    # 4. Descent (vz <= 0) with retract_on_descent=True -> commands 0.0.
+    out_desc = ctrl.step(
+        AirBrakeStepInput(
+            time_s=1.3,
+            dt_s=0.5,
+            altitude_agl_m=1200.0,
+            speed_m_s=10.0,
+            mach=0.03,
+            current_deployment=0.5,
+            vertical_speed_m_s=-10.0,
+            air_density_kg_m3=1.225,
+        )
+    )
+    assert out_desc.commanded_deployment == 0.0
+    assert out_desc.actual_deployment == 0.0

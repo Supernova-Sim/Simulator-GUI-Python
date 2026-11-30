@@ -13,6 +13,7 @@ from frontend.components import (
     FLIGHT_METRIC_CATALOG,
     AerodynamicsView,
     render_aerodynamics_panel,
+    render_air_brakes_panel,
     render_metric_selector,
     render_motor_overrides_editor,
 )
@@ -59,6 +60,7 @@ _OUTPUT_FIELD_LABELS: tuple[tuple[str, str], ...] = (
     ("static_margin", "Margem Estática (cal)"),
     ("drag", "Arrasto (N)"),
     ("thrust", "Empuxo (N)"),
+    ("air_brakes", "Air Brakes (abertura e Cd)"),
 )
 
 
@@ -1332,6 +1334,11 @@ def render_config_page(state: AppState) -> ui.column:
         render_components_section()
         render_aero_recovery_section()
         render_aerodynamics_section()
+        with ui.card().classes("w-full p-4 shadow-sm"):
+            ui.label("Seção E — Air Brakes (Hardware e Controle)").classes(
+                "text-base font-semibold text-slate-800 mb-3"
+            )
+            render_air_brakes_panel(state)
         render_motor_casing_section()
 
         with ui.card().classes("w-full p-4 shadow-sm"):

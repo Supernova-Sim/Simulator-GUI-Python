@@ -83,6 +83,8 @@ def attach_air_brakes(
                 speed_m_s=speed_m_s,
                 mach=mach,
                 current_deployment=current_deployment,
+                vertical_speed_m_s=vz,
+                air_density_kg_m3=air_density_kg_m3,
             )
         )
         air_brakes_obj.deployment_level = step_output.actual_deployment
@@ -99,6 +101,7 @@ def attach_air_brakes(
             cd=cd_val,
             air_density_kg_m3=air_density_kg_m3,
             speed_m_s=speed_m_s,
+            mach=mach,
         )
 
     return rocket.add_air_brakes(

@@ -35,6 +35,7 @@ from hefesto.domain.air_brakes import (
     AirBrakeTelemetrySample,
     ConstantDeploymentStrategy,
     ScheduledDeploymentStrategy,
+    TargetApogeeStrategy,
     validate_air_brake_drag_table,
 )
 from hefesto.domain.components import (
@@ -206,6 +207,7 @@ __all__ = [
     "SimulationConfig",
     "SimulationResult",
     "SurfaceFinish",
+    "TargetApogeeStrategy",
     "TubeComponent",
     "validate_air_brake_drag_table",
     "validate_nose_cone_shell_thickness",

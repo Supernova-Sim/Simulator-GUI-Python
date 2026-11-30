@@ -159,7 +159,7 @@ def test_unsubscribe_and_sub_pages_dead_container_pruning(tmp_path: Path) -> Non
         assert state.listener_count == 0
 
         cfg_root = render_config_page(state)
-        assert state.listener_count == 2  # config_page + motor_overrides_editor
+        assert state.listener_count == 3  # config_page + motor_overrides_editor + air_brakes_panel
         cfg_root.delete()
 
         hist_root = render_history_page(state)

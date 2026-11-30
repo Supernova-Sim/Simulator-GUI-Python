@@ -257,8 +257,23 @@ class ScheduledDeploymentStrategy(BaseModel):
         return value
 
 
+class TargetApogeeStrategy(BaseModel):
+    """Closed-loop apogee-targeting PI/PID strategy with ballistic apogee prediction."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", allow_inf_nan=False)
+
+    kind: Literal["target_apogee"] = "target_apogee"
+    target_apogee_m: float = Field(gt=0.0)
+    kp: float = Field(default=0.015, gt=0.0)
+    ki: float = Field(default=0.002, ge=0.0)
+    kd: float = Field(default=0.0, ge=0.0)
+    retract_on_descent: bool = True
+    integral_limit: float = Field(default=1.0, ge=0.0)
+    deadband_m: float = Field(default=2.0, ge=0.0)
+
+
 AirBrakeControlStrategy = Annotated[
-    ConstantDeploymentStrategy | ScheduledDeploymentStrategy,
+    ConstantDeploymentStrategy | ScheduledDeploymentStrategy | TargetApogeeStrategy,
     Field(discriminator="kind"),
 ]
 
@@ -289,6 +304,8 @@ class AirBrakeStepInput:
     speed_m_s: float
     mach: float
     current_deployment: float
+    vertical_speed_m_s: float = 0.0
+    air_density_kg_m3: float = 1.225
 
 
 @dataclass(frozen=True, slots=True)
@@ -310,6 +327,7 @@ class AirBrakeTelemetrySample:
     cd: float
     air_density_kg_m3: float
     speed_m_s: float
+    mach: float = 0.0
 
 
 @runtime_checkable
@@ -336,5 +354,6 @@ __all__ = [
     "AirBrakeTelemetrySample",
     "ConstantDeploymentStrategy",
     "ScheduledDeploymentStrategy",
+    "TargetApogeeStrategy",
     "validate_air_brake_drag_table",
 ]

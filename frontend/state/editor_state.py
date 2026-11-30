@@ -7,6 +7,11 @@ from pathlib import Path
 
 from frontend.state.catalog_state import CatalogState
 from hefesto.domain import (
+    AirBrakeActuatorSpec,
+    AirBrakeAnalyticalDragSpec,
+    AirBrakeControlSpec,
+    AirBrakeCsvTableDragSpec,
+    AirBrakeHardwareSpec,
     CasingResizeResult,
     CasingScalingMode,
     DragSource,
@@ -36,6 +41,7 @@ from hefesto.services import (
     load_motor_spec,
     load_rocket_preset,
     load_rocket_spec,
+    parse_air_brake_drag_csv,
     preview_ork_import,
     recalculate_rocket_structure,
     rocket_preset_from_spec,
@@ -72,6 +78,9 @@ class RocketEditorState:
     rasaero_mach_range: tuple[float, float] | None = None
     drag_chart_max_mach: float = 1.5
     ork_preview_summary: OrkImportSummary | None = None
+    air_brakes_control: AirBrakeControlSpec | None = None
+    air_brakes_csv_filename: str | None = None
+    air_brakes_csv_points: tuple[tuple[float, float, float], ...] = ()
 
     def ensure_working_rocket(
         self,
@@ -117,6 +126,8 @@ class RocketEditorState:
         self.rasaero_csv_content = None
         self.rasaero_alpha_options = ()
         self.rasaero_mach_range = None
+        self.air_brakes_csv_filename = None
+        self.air_brakes_csv_points = ()
         return reloaded
 
     def save_working_rocket_preset(
@@ -518,6 +529,75 @@ class RocketEditorState:
         self.ork_preview_summary = summary
         return summary
 
+    def set_air_brakes_hardware(
+        self,
+        hardware: AirBrakeHardwareSpec | None,
+        *,
+        selected_rocket_id: str,
+        selected_motor_id: str | None,
+    ) -> RocketSpec:
+        """Install, update, or remove AirBrakeHardwareSpec on working_rocket_spec."""
+        rocket = self.ensure_working_rocket(selected_rocket_id, selected_motor_id)
+        updated = rocket.model_copy(update={"air_brakes": hardware})
+        return self.update_working_rocket(updated)
+
+    def ensure_air_brakes_hardware(
+        self,
+        *,
+        selected_rocket_id: str,
+        selected_motor_id: str | None,
+    ) -> AirBrakeHardwareSpec:
+        """Install a default AirBrakeHardwareSpec if absent and return it."""
+        rocket = self.ensure_working_rocket(selected_rocket_id, selected_motor_id)
+        if rocket.air_brakes is not None:
+            return rocket.air_brakes
+        default_hw = AirBrakeHardwareSpec(
+            name="AirBrakes",
+            reference_area_m2=0.012,
+            override_rocket_drag=False,
+            drag_model=AirBrakeAnalyticalDragSpec(),
+            actuator=AirBrakeActuatorSpec(max_rate_per_s=2.0, dead_time_s=0.05, clamp=True),
+        )
+        self.set_air_brakes_hardware(
+            default_hw,
+            selected_rocket_id=selected_rocket_id,
+            selected_motor_id=selected_motor_id,
+        )
+        return default_hw
+
+    def import_air_brakes_csv(
+        self,
+        csv_content: str,
+        filename: str = "air_brakes.csv",
+        *,
+        selected_rocket_id: str,
+        selected_motor_id: str | None,
+    ) -> RocketSpec:
+        """Validate a 3D air-brake drag CSV via hefesto.services and bind it to hardware."""
+        points = parse_air_brake_drag_csv(csv_content, source_name=filename)
+        hardware = self.ensure_air_brakes_hardware(
+            selected_rocket_id=selected_rocket_id,
+            selected_motor_id=selected_motor_id,
+        )
+        updated_hw = hardware.model_copy(
+            update={"drag_model": AirBrakeCsvTableDragSpec(points=points)}
+        )
+        self.air_brakes_csv_filename = filename
+        self.air_brakes_csv_points = points
+        return self.set_air_brakes_hardware(
+            updated_hw,
+            selected_rocket_id=selected_rocket_id,
+            selected_motor_id=selected_motor_id,
+        )
+
+    def set_air_brakes_control(
+        self,
+        control: AirBrakeControlSpec | None,
+    ) -> AirBrakeControlSpec | None:
+        """Update mission-level AirBrakeControlSpec in session editor state."""
+        self.air_brakes_control = control
+        return control
+
     def sync_from_simulation_config(self, config: SimulationConfig) -> None:
         """Mirror scalar UI fields from an externally supplied SimulationConfig."""
         self.launch_config = config.mission.launch
@@ -528,6 +608,7 @@ class RocketEditorState:
         self.dry_mass_override_kg = config.mission.rocket.dry_mass_override_kg
         self.motor_overrides = config.motor_overrides
         self.output_selection = config.output_selection
+        self.air_brakes_control = config.mission.air_brakes_control
 
 
 __all__ = ["RocketEditorState"]

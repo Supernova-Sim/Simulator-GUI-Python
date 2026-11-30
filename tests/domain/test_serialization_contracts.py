@@ -52,6 +52,7 @@ from hefesto.domain import (
     ScheduledDeploymentStrategy,
     SimulationConfig,
     SimulationResult,
+    TargetApogeeStrategy,
     TubeComponent,
 )
 from hefesto.services import prepare_motor_build, prepare_rocket_build
@@ -433,8 +434,25 @@ def test_run_store_rejects_corrupt_extra_and_non_finite_snapshots(tmp_path: Path
             min_deploy_altitude_m=50.0,
             strategy=ScheduledDeploymentStrategy(points=((3.0, 0.0), (5.0, 0.8), (12.0, 0.2))),
         ),
+        AirBrakeControlSpec(
+            enabled=True,
+            sampling_rate_hz=20.0,
+            time_overshoot=True,
+            deploy_after_burnout_s=0.5,
+            max_deploy_mach=0.85,
+            min_deploy_altitude_m=0.0,
+            strategy=TargetApogeeStrategy(
+                target_apogee_m=3000.0,
+                kp=0.015,
+                ki=0.002,
+                kd=0.001,
+                deadband_m=2.0,
+                integral_limit=1.0,
+                retract_on_descent=True,
+            ),
+        ),
     ],
-    ids=["constant_strategy", "scheduled_strategy"],
+    ids=["constant_strategy", "scheduled_strategy", "target_apogee_strategy"],
 )
 def test_air_brakes_specs_and_prepared_build_pickle_and_json_roundtrip(
     drag_model: AirBrakeDragModel,
@@ -483,5 +501,7 @@ def test_existing_catalog_jsons_and_legacy_output_selection_remain_backward_comp
         '"cg": false, "cp": false, "static_margin": false, "drag": false, "thrust": false}'
     )
     assert legacy_selection.altitude_agl is True
-    assert legacy_selection.air_brakes is True
+    assert legacy_selection.air_brakes is False
+    assert OutputSelection.none().air_brakes is False
+    assert OutputSelection.all().air_brakes is True
 

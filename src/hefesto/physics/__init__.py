@@ -32,6 +32,8 @@ from hefesto.physics.air_brakes import (
     compute_analytical_air_brake_drag_table,
     evaluate_air_brake_interlocks,
     evaluate_scheduled_deployment,
+    interpolate_air_brake_base_cd,
+    predict_ballistic_apogee_agl_m,
     step_air_brake_actuator,
 )
 from hefesto.physics.constants import (
@@ -210,9 +212,11 @@ __all__ = [
     "fin_to_rasaero",
     "hollow_cylinder_inertia_kg_m2",
     "hollow_cylinder_volume_m3",
+    "interpolate_air_brake_base_cd",
     "nose_cone_radius_at",
     "nose_cone_slope_at",
     "point_mass_inertia_kg_m2",
+    "predict_ballistic_apogee_agl_m",
     "prepare_solid_motor",
     "recalculate_casing_dry_properties",
     "resize_motor_casing",

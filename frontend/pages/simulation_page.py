@@ -12,6 +12,7 @@ from pydantic import ValidationError
 from frontend.components import (
     BALLISTICS_METRIC_CATALOG,
     parse_override_value,
+    render_air_brakes_panel,
     render_alerts_banner,
     render_ballistics_metrics_cards,
     render_execution_audit_panel,
@@ -73,6 +74,7 @@ _OUTPUT_FIELD_LABELS: tuple[tuple[str, str], ...] = (
     ("static_margin", "Margem Estática (cal)"),
     ("drag", "Arrasto (N)"),
     ("thrust", "Empuxo (N)"),
+    ("air_brakes", "Air Brakes (abertura e Cd)"),
 )
 
 
@@ -703,6 +705,13 @@ def render_simulation_page(state: AppState) -> ui.column:
             ):
                 with ui.column().classes("w-full gap-2 p-2"):
                     render_motor_overrides_editor(state)
+
+            with ui.expansion(
+                "Air Brakes — Hardware e Controle",
+                icon="compress",
+            ).classes("w-full mt-2 border border-slate-200 rounded"):
+                with ui.column().classes("w-full gap-2 p-2"):
+                    render_air_brakes_panel(state)
 
             with ui.expansion("Seleção de Curvas (OutputSelection)", icon="checklist").classes(
                 "w-full mt-2 border border-slate-200 rounded"

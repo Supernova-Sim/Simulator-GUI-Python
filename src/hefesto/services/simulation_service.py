@@ -43,6 +43,7 @@ from hefesto.physics import (
     derive_dry_mass,
     derive_effective_grain_geometry,
     derive_rocket_structure,
+    interpolate_air_brake_base_cd,
     validate_grain_casing_fit,
 )
 from hefesto.services.asset_service import resolve_asset_path
@@ -64,7 +65,10 @@ from hefesto.services.motor_service import (
     run_motor_ballistics_for_preset,
 )
 from hefesto.services.rocket_service import build_rocket_spec
-from hefesto.storage import parse_air_brake_drag_csv_file
+from hefesto.storage import (
+    parse_air_brake_drag_csv_file,
+    parse_air_brake_drag_csv_text,
+)
 
 _MOTOR_COORDINATE_SYSTEM = "nozzle_to_combustion_chamber"
 _ROCKET_COORDINATE_SYSTEM = "nose_to_tail"
@@ -138,6 +142,14 @@ def prepare_motor_build(
         effective_grain_height_m=effective.effective_height_m,
         geometry_validated=True,
     )
+
+
+def parse_air_brake_drag_csv(
+    csv_text: str,
+    source_name: str = "air_brakes.csv",
+) -> tuple[tuple[float, float, float], ...]:
+    """Parse and validate a 3D air-brake drag CSV text via the storage layer."""
+    return tuple(parse_air_brake_drag_csv_text(csv_text, source_name=source_name))
 
 
 def _resolve_air_brake_drag_table(
@@ -389,6 +401,7 @@ def compose_simulation_config(
     output_selection: OutputSelection | None = None,
     rocket_spec: RocketSpec | None = None,
     rocket_preset_id: str | None = None,
+    air_brakes_control: AirBrakeControlSpec | None = None,
     repo_root: Path | str | None = None,
 ) -> SimulationConfig:
     """Build a picklable SimulationConfig from either MissionPreset or explicit selection.
@@ -418,6 +431,9 @@ def compose_simulation_config(
             rocket_preset_id=rocket_preset_id,
             repo_root=repo_root,
         )
+
+    if air_brakes_control is not None:
+        mission = mission.model_copy(update={"air_brakes_control": air_brakes_control})
 
     return SimulationConfig(
         mission=mission,
@@ -487,6 +503,9 @@ def run_deterministic(
             prepared_rocket.air_brakes_control,
             prepared_rocket.air_brakes_hardware.actuator,
             burnout_time_s=float(resolved_motor.burn_time_s[1]),
+            dry_mass_kg=prepared_rocket.dry_mass_kg,
+            rocket_reference_area_m2=math.pi * (prepared_rocket.rocket.radius_m**2),
+            base_cd_curve=prepared_rocket.power_off_drag_curve,
         )
         air_brake_samples = []
 
@@ -509,6 +528,7 @@ def run_deterministic(
 
     if air_brake_samples and prepared_rocket.air_brakes_hardware is not None:
         ref_area_m2 = prepared_rocket.air_brakes_hardware.reference_area_m2
+        override_drag = prepared_rocket.air_brakes_hardware.override_rocket_drag
         max_normal_force_n = max(
             compute_air_brake_normal_force_n(
                 air_density_kg_m3=sample.air_density_kg_m3,
@@ -516,6 +536,14 @@ def run_deterministic(
                 reference_area_m2=ref_area_m2,
                 cd=sample.cd,
                 deployment_level=sample.actual_deployment,
+                override_rocket_drag=override_drag,
+                base_cd=(
+                    interpolate_air_brake_base_cd(
+                        prepared_rocket.air_brakes_drag_table, sample.mach
+                    )
+                    if override_drag
+                    else 0.0
+                ),
             )
             for sample in air_brake_samples
         )
@@ -565,6 +593,7 @@ __all__ = [
     "build_mission_from_preset",
     "build_mission_from_selection",
     "compose_simulation_config",
+    "parse_air_brake_drag_csv",
     "prepare_motor_build",
     "prepare_rocket_build",
     "run_ballistics_check",

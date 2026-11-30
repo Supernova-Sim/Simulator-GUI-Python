@@ -21,6 +21,7 @@ from hefesto.domain import (
     OutputSelection,
     ScheduledDeploymentStrategy,
     SimulationConfig,
+    TargetApogeeStrategy,
 )
 from hefesto.services import (
     SimulationServiceError,
@@ -309,3 +310,118 @@ def test_air_brakes_golden_baseline() -> None:
         expected["air_brake_max_normal_force_n"], abs=tol["air_brake_max_normal_force_n"]
     )
     assert len(flight.air_brake_time_s) >= int(expected["telemetry_sample_count"]) - 5
+
+
+def test_air_brakes_target_apogee_closed_loop_hits_target_and_retracts_on_descent() -> None:
+    target_m = 3000.0
+    max_rate = 2.0
+    deploy_after_burnout_s = 0.5
+    max_deploy_mach = 0.85
+    hardware = _default_hardware(max_rate_per_s=max_rate, dead_time_s=0.05)
+    control = AirBrakeControlSpec(
+        enabled=True,
+        sampling_rate_hz=20.0,
+        time_overshoot=True,
+        deploy_after_burnout_s=deploy_after_burnout_s,
+        max_deploy_mach=max_deploy_mach,
+        min_deploy_altitude_m=0.0,
+        strategy=TargetApogeeStrategy(
+            target_apogee_m=target_m,
+            kp=0.015,
+            ki=0.002,
+            kd=0.0,
+            deadband_m=2.0,
+            integral_limit=1.0,
+            retract_on_descent=True,
+        ),
+    )
+    # Run slightly past apogee so descent retraction (vz <= 0) is verified in flight.
+    launch_past_apogee = LaunchConfig(
+        inclination_deg=88.0,
+        heading_deg=90.0,
+        rail_length_m=6.0,
+        terminate_on_apogee=False,
+        max_time_s=40.0,
+    )
+    base = build_mission_from_selection(
+        rocket_id="hefesto_v1",
+        motor_id="medusa_knsb_a",
+        site_id="irec_oper",
+        launch=launch_past_apogee,
+        mission_name="air_brakes_target_3000m",
+    )
+    mission = base.model_copy(
+        update={
+            "rocket": base.rocket.model_copy(update={"air_brakes": hardware}),
+            "atmosphere": _ISA_ATMOSPHERE,
+            "air_brakes_control": control,
+        }
+    )
+    burnout_time_s = float(mission.rocket.motor.burn_time_s[1])
+    flight = run_deterministic(
+        SimulationConfig(
+            mission=mission,
+            output_selection=OutputSelection(altitude_agl=True, mach=True, air_brakes=True),
+        )
+    ).flight
+
+    assert abs(flight.apogee_agl_m - target_m) <= 35.0, (
+        f"Closed-loop apogee {flight.apogee_agl_m:.2f} m outside ±35 m of {target_m:.1f} m"
+    )
+    assert flight.air_brake_max_normal_force_n is not None
+    assert flight.air_brake_max_normal_force_n > 0.0
+
+    times = flight.air_brake_time_s
+    actuals = flight.air_brake_actual_deployment
+    unlock_time_s = burnout_time_s + deploy_after_burnout_s
+    for t_val, act in zip(times, actuals, strict=True):
+        if t_val < unlock_time_s - 1e-9:
+            assert act == 0.0
+        mach_at_t = _interpolate_series(flight.mach_series, t_val)
+        if mach_at_t > max_deploy_mach + 0.015:
+            assert act == 0.0
+    for idx in range(1, len(times)):
+        dt_s = max(0.0, times[idx] - times[idx - 1])
+        assert abs(actuals[idx] - actuals[idx - 1]) <= max_rate * dt_s + 1e-6
+
+    post_apogee = [
+        act
+        for t_val, act in zip(times, actuals, strict=True)
+        if t_val > flight.apogee_time_s + 1.0
+    ]
+    assert post_apogee, "Expected telemetry samples after apogee to verify descent retraction"
+    assert post_apogee[-1] == pytest.approx(0.0, abs=1e-6)
+
+
+def test_air_brakes_target_apogee_unreachable_stays_retracted() -> None:
+    hardware = _default_hardware()
+    control = AirBrakeControlSpec(
+        enabled=True,
+        sampling_rate_hz=20.0,
+        time_overshoot=True,
+        deploy_after_burnout_s=0.5,
+        max_deploy_mach=0.85,
+        min_deploy_altitude_m=0.0,
+        strategy=TargetApogeeStrategy(target_apogee_m=4000.0),
+    )
+    flight = _run_isa(hardware=hardware, control=control)
+    assert flight.air_brake_actual_deployment
+    assert max(flight.air_brake_actual_deployment) == 0.0
+    assert flight.air_brake_max_normal_force_n == pytest.approx(0.0, abs=1e-9)
+
+
+def test_output_selection_none_disables_air_brake_series_extraction() -> None:
+    hardware = _default_hardware()
+    control = AirBrakeControlSpec(
+        enabled=True,
+        deploy_after_burnout_s=0.5,
+        max_deploy_mach=0.85,
+        strategy=ConstantDeploymentStrategy(deployment_level=0.5),
+    )
+    mission = _build_isa_mission(hardware=hardware, control=control)
+    flight = run_deterministic(
+        SimulationConfig(mission=mission, output_selection=OutputSelection.none())
+    ).flight
+    assert flight.air_brake_time_s == ()
+    assert flight.air_brake_actual_deployment == ()
+    assert flight.air_brake_cd == ()
