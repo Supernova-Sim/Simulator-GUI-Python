@@ -43,11 +43,9 @@ from hefesto.adapters.rocketpy import (
     build_netcdf_dictionary,
     build_rocket,
     build_solid_motor,
-    compute_rocket_dry_mass_kg,
     execute_flight,
     extract_flight_result,
     run_flight,
-    validate_motor_geometry_fit,
 )
 
 __all__ = [
@@ -70,7 +68,6 @@ __all__ = [
     "build_netcdf_dictionary",
     "build_rocket",
     "build_solid_motor",
-    "compute_rocket_dry_mass_kg",
     "execute_flight",
     "extract_flight_result",
     "extract_grains_from_props",
@@ -82,7 +79,6 @@ __all__ = [
     "run_flight",
     "run_openmotor_ric",
     "simulate_ric_detailed",
-    "validate_motor_geometry_fit",
     "validate_override",
     "validate_ric_dict",
 ]

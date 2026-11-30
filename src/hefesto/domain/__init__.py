@@ -82,7 +82,13 @@ from hefesto.domain.results import (
     SavedRocketInspection,
     SimulationResult,
 )
-from hefesto.domain.rocket import FinGeometryMode, MassMode, RocketSpec
+from hefesto.domain.rocket import (
+    FinGeometryMode,
+    MassMode,
+    PreparedMotorBuild,
+    PreparedRocketBuild,
+    RocketSpec,
+)
 from hefesto.domain.safety import (
     FIN_MATERIAL_SHEAR_MODULUS_PA,
     FlightSafetyCheck,
@@ -149,6 +155,8 @@ __all__ = [
     "ParachuteDeployTelemetry",
     "ParachuteSpec",
     "PointMassComponent",
+    "PreparedMotorBuild",
+    "PreparedRocketBuild",
     "RailButtonsSpec",
     "RicMotorAsset",
     "RicMotorCache",

@@ -132,6 +132,9 @@ class FlightResult(BaseModel):
     rail_exit_velocity_ms: float = Field(ge=0.0)
     min_static_margin_calibers: float
     max_static_margin_calibers: float | None = None
+    dry_center_of_mass_m: float | None = None
+    dry_static_margin_calibers: float | None = None
+    loaded_static_margin_calibers: float | None = None
     total_impulse_ns: float = Field(ge=0.0)
     dry_mass_kg: float = Field(gt=0.0)
     landing_velocity_ms: float | None = Field(default=None, ge=0.0)
@@ -436,6 +439,9 @@ class ExecutionAuditReport(BaseModel):
     applied_overrides: tuple[AppliedOverrideAudit, ...] = ()
     effective_grains: tuple[GrainSpec, ...] = ()
     motor_summary: MotorPhysicalSummary | None = None
+    dry_center_of_mass_m: float | None = None
+    dry_static_margin_calibers: float | None = None
+    loaded_static_margin_calibers: float | None = None
     rocket_name: str
     rocket_preset_id: str | None = None
     rocket_modified_in_session: bool = False

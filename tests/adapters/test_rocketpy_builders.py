@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import math
+import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -22,11 +24,11 @@ from hefesto.adapters.rocketpy import (
     build_netcdf_dictionary,
     build_rocket,
     build_solid_motor,
-    compute_rocket_dry_mass_kg,
     execute_flight,
     extract_flight_result,
     run_flight,
 )
+from hefesto.adapters.rocketpy.flight_runner import _render_rocket_draw_png_b64
 from hefesto.domain import (
     AssetCategory,
     DragCurveSpec,
@@ -47,6 +49,7 @@ from hefesto.domain import (
     PointMassComponent,
     RocketSpec,
 )
+from hefesto.services import prepare_motor_build, prepare_rocket_build
 from hefesto.storage import (
     AssetStore,
     CatalogStore,
@@ -248,7 +251,7 @@ def test_environment_builder_requires_nc_without_isa_fallback_and_supports_oper_
 def test_motor_builder_enforces_geometry_guard_before_rocketpy_and_builds_in_memory() -> None:
     golden = json.loads(GOLDEN_PATH.read_text(encoding="utf-8"))
     mission, _ = _load_real_mission()
-    motor = build_solid_motor(mission.rocket.motor)
+    motor = build_solid_motor(prepare_motor_build(mission.rocket.motor))
 
     assert motor.coordinate_system_orientation == "nozzle_to_combustion_chamber"
     assert motor.dry_mass == pytest.approx(
@@ -273,36 +276,40 @@ def test_motor_builder_enforces_geometry_guard_before_rocketpy_and_builds_in_mem
     assert motor.only_radial_burn is False
 
     # Thrust factor scaling & radial burn / akima mapping.
-    scaled_motor = build_solid_motor(mission.rocket.motor, thrust_factor=1.15)
+    scaled_motor = build_solid_motor(
+        prepare_motor_build(mission.rocket.motor, thrust_factor=1.15)
+    )
     assert float(scaled_motor.total_impulse) == pytest.approx(
         float(motor.total_impulse) * 1.15, rel=1e-9
     )
     radial_motor = build_solid_motor(
-        _sample_motor(
-            inhibited_ends=GrainInhibition.BOTH,
-            interpolation_method=InterpolationMethod.AKIMA,
+        prepare_motor_build(
+            _sample_motor(
+                inhibited_ends=GrainInhibition.BOTH,
+                interpolation_method=InterpolationMethod.AKIMA,
+            )
         )
     )
     assert radial_motor.only_radial_burn is True
     assert radial_motor.interpolate == "akima"
 
     with pytest.raises(ValueError, match="thrust_factor"):
-        build_solid_motor(mission.rocket.motor, thrust_factor=0.0)
+        prepare_motor_build(mission.rocket.motor, thrust_factor=0.0)
     with pytest.raises(ValueError, match="thrust_factor"):
-        build_solid_motor(mission.rocket.motor, thrust_factor=float("nan"))
+        prepare_motor_build(mission.rocket.motor, thrust_factor=float("nan"))
 
     # Axial overflow must raise GeometryValidationError BEFORE SolidMotor is called.
     axial_overflow = _sample_motor(casing_length_m=1.04, internal_clearance_m=0.04)
     with patch("hefesto.adapters.rocketpy.motor_builder.SolidMotor") as solid_motor_cls:
         with pytest.raises(GeometryValidationError, match="exceeds available casing"):
-            build_solid_motor(axial_overflow)
+            build_solid_motor(prepare_motor_build(axial_overflow))
         solid_motor_cls.assert_not_called()
 
     # Radial overflow must raise GeometryValidationError BEFORE SolidMotor is called.
     radial_overflow = _sample_motor(grain_outer_radius_m=0.055)
     with patch("hefesto.adapters.rocketpy.motor_builder.SolidMotor") as solid_motor_cls:
         with pytest.raises(GeometryValidationError, match="exceeds casing inner radius"):
-            build_solid_motor(radial_overflow)
+            build_solid_motor(prepare_motor_build(radial_overflow))
         solid_motor_cls.assert_not_called()
 
 
@@ -311,11 +318,10 @@ def test_rocket_builder_uses_in_memory_drag_curves_and_supports_scaling_and_prot
     mission, _ = _load_real_mission()
     rocket_spec = mission.rocket
 
-    assert compute_rocket_dry_mass_kg(rocket_spec) == pytest.approx(
-        golden["dry_mass"]["wall_2mm_kg"], rel=1e-12
-    )
+    prepared = prepare_rocket_build(rocket_spec)
+    assert prepared.dry_mass_kg == pytest.approx(golden["dry_mass"]["wall_2mm_kg"], rel=1e-12)
 
-    rocket = build_rocket(rocket_spec)
+    rocket = build_rocket(prepared)
     assert rocket.coordinate_system_orientation == "nose_to_tail"
     assert rocket.mass == pytest.approx(golden["dry_mass"]["wall_2mm_kg"], rel=1e-12)
     assert rocket.center_of_mass_without_motor == pytest.approx(
@@ -331,7 +337,7 @@ def test_rocket_builder_uses_in_memory_drag_curves_and_supports_scaling_and_prot
     assert len(rocket.parachutes) == 2
 
     # Drag factor scales in-memory Cd without reading CSV paths from disk.
-    scaled_rocket = build_rocket(rocket_spec, drag_factor=1.2)
+    scaled_rocket = build_rocket(prepare_rocket_build(rocket_spec, drag_factor=1.2))
     assert scaled_rocket.power_off_drag(0.5) == pytest.approx(
         rocket.power_off_drag(0.5) * 1.2, rel=1e-12
     )
@@ -355,7 +361,9 @@ def test_rocket_builder_uses_in_memory_drag_curves_and_supports_scaling_and_prot
 
     custom_drag = ConstantDragModel()
     assert isinstance(custom_drag, DragModelProtocol)
-    custom_rocket = build_rocket(rocket_spec, drag_model=custom_drag, dry_mass_kg=20.0)
+    custom_rocket = build_rocket(
+        prepare_rocket_build(rocket_spec, drag_model=custom_drag, dry_mass_kg=20.0)
+    )
     assert custom_rocket.mass == pytest.approx(20.0)
     assert custom_rocket.power_off_drag(0.5) == pytest.approx(0.42)
     assert custom_rocket.power_on_drag(0.5) == pytest.approx(0.39)
@@ -369,13 +377,13 @@ def test_rocket_builder_uses_in_memory_drag_curves_and_supports_scaling_and_prot
         patch("hefesto.adapters.rocketpy.rocket_builder.Rocket") as rocket_cls,
     ):
         with pytest.raises(GeometryValidationError, match="exceeds available casing"):
-            build_rocket(overflow_rocket_spec)
+            build_rocket(prepare_rocket_build(overflow_rocket_spec))
         solid_motor_cls.assert_not_called()
         rocket_cls.assert_not_called()
 
     # Non-default DatabaseDragModel scaling works identically via drag_model injection.
     db_drag = DatabaseDragModel.from_rocket(rocket_spec, drag_factor=0.9)
-    db_rocket = build_rocket(rocket_spec, drag_model=db_drag)
+    db_rocket = build_rocket(prepare_rocket_build(rocket_spec, drag_model=db_drag))
     assert db_rocket.power_off_drag(0.5) == pytest.approx(rocket.power_off_drag(0.5) * 0.9)
 
 
@@ -392,7 +400,9 @@ def test_flight_runner_matches_golden_baseline_with_output_selection_and_no_leak
     figs_before = list(plt.get_fignums())
 
     # Default OutputSelection omits trajectory series and never leaks Flight or MPL objects.
-    default_result = run_flight(mission, nc_path)
+    default_result = run_flight(
+        mission, nc_path, prepared_rocket=prepare_rocket_build(mission.rocket)
+    )
     assert isinstance(default_result, FlightResult)
     for empty_field in (
         "x_series",
@@ -433,12 +443,15 @@ def test_flight_runner_matches_golden_baseline_with_output_selection_and_no_leak
 
     # Selective OutputSelection populates only requested curves in memory.
     env = build_environment(mission.environment, nc_path)
-    rocket = build_rocket(mission.rocket, drag_factor=1.15)
+    prepared_scaled = prepare_rocket_build(mission.rocket, drag_factor=1.15)
+    rocket = build_rocket(prepared_scaled)
     selected_result = execute_flight(
         rocket,
         env,
         mission.launch,
         output_selection=OutputSelection(altitude_agl=True, mach=True),
+        power_off_drag_curve=prepared_scaled.power_off_drag_curve,
+        power_on_drag_curve=prepared_scaled.power_on_drag_curve,
     )
     assert len(selected_result.altitude_agl_series) > 100
     assert len(selected_result.mach_series) == len(selected_result.altitude_agl_series)
@@ -465,8 +478,8 @@ def test_flight_runner_matches_golden_baseline_with_output_selection_and_no_leak
     apogee_result = run_flight(
         apogee_mission,
         nc_path,
+        prepared_rocket=prepared_scaled,
         output_selection=OutputSelection.all(),
-        drag_factor=1.15,
     )
     assert apogee_result.landing_velocity_ms is None
     assert apogee_result.impact_distance_m is None
@@ -500,7 +513,7 @@ def test_flight_runner_matches_golden_baseline_with_output_selection_and_no_leak
     assert list(plt.get_fignums()) == figs_before
 
     # A drawing failure must warn but never discard the completed FlightResult.
-    broken_rocket = build_rocket(mission.rocket)
+    broken_rocket = build_rocket(prepare_rocket_build(mission.rocket))
     monkeypatch.setattr(
         broken_rocket,
         "draw",
@@ -528,7 +541,7 @@ def test_extract_flight_result_uses_effective_rail_lengths_and_handles_no_impact
     # Verify RocketPy 1.13.0 uses effective_1rl / effective_2rl (never effective1rl) cleanly.
     mission, nc_path = _load_real_mission(site_id="irec_oper", terminate_on_apogee=True)
     env = build_environment(mission.environment, nc_path)
-    rocket = build_rocket(mission.rocket)
+    rocket = build_rocket(prepare_rocket_build(mission.rocket))
 
     from rocketpy import Flight
 
@@ -547,7 +560,7 @@ def test_extract_flight_result_uses_effective_rail_lengths_and_handles_no_impact
     assert flight.effective_1rl > 0.0
     assert flight.effective_2rl > 0.0
 
-    # Stub Flight verifies exact mapping of OutputSelection and impact_state fallback.
+    # Stub Flight verifies exact mapping of OutputSelection and explicit drag curve propagation.
     class FakeSeries:
         def __init__(self, rows: list[list[float]]) -> None:
             self._rows = np.array(rows, dtype=float)
@@ -562,8 +575,6 @@ def test_extract_flight_result_uses_effective_rail_lengths_and_handles_no_impact
             motor=SimpleNamespace(total_impulse=11514.4),
             center_of_mass=lambda t: 1.72 - 0.05 * t,
             cp_position=lambda mach: 2.11 + 0.02 * mach,
-            _power_off_drag_input=FakeSeries([[0.0, 0.45], [1.0, 0.72]]),
-            _power_on_drag_input=FakeSeries([[0.0, 0.41], [1.0, 0.65]]),
         ),
         apogee=4979.2,
         apogee_time=26.7,
@@ -590,7 +601,12 @@ def test_extract_flight_result_uses_effective_rail_lengths_and_handles_no_impact
         aerodynamic_drag=FakeSeries([[0.0, 0.0], [1.0, 42.0]]),
         net_thrust=FakeSeries([[0.0, 0.0], [1.0, 3100.0]]),
     )
-    extracted = extract_flight_result(stub_flight, selection=OutputSelection.all())  # type: ignore[arg-type]
+    extracted = extract_flight_result(
+        stub_flight,  # type: ignore[arg-type]
+        selection=OutputSelection.all(),
+        power_off_drag_curve=((0.0, 0.45), (1.0, 0.72)),
+        power_on_drag_curve=((0.0, 0.41), (1.0, 0.65)),
+    )
     assert extracted.apogee_agl_m == pytest.approx(3578.2)
     assert extracted.landing_velocity_ms == pytest.approx(18.3)
     assert extracted.impact_distance_m == pytest.approx(math.hypot(450.0, -50.0))
@@ -613,20 +629,27 @@ def test_extract_flight_result_uses_effective_rail_lengths_and_handles_no_impact
 
     # No-impact stub (1-element impact_state) maps landing/impact metrics to None.
     stub_flight.impact_state = np.array([0.0])
-    no_impact = extract_flight_result(stub_flight, selection=OutputSelection.none())  # type: ignore[arg-type]
+    no_impact = extract_flight_result(
+        stub_flight,  # type: ignore[arg-type]
+        selection=OutputSelection.none(),
+        power_off_drag_curve=((0.0, 0.45), (1.0, 0.72)),
+        power_on_drag_curve=((0.0, 0.41), (1.0, 0.65)),
+    )
     assert no_impact.landing_velocity_ms is None
     assert no_impact.impact_distance_m is None
     assert no_impact.altitude_agl_series == ()
     assert no_impact.drag_series == ()
+    assert no_impact.power_off_drag_curve == ()
+    assert no_impact.power_on_drag_curve == ()
     assert no_impact.thrust_series == ()
 
-    # Dry mass override & validation checks on rocket_builder.
+    # Dry mass override & validation checks on prepare_rocket_build.
     overridden_spec = mission.rocket.model_copy(update={"dry_mass_override_kg": 21.5})
-    assert compute_rocket_dry_mass_kg(overridden_spec) == pytest.approx(21.5)
+    assert prepare_rocket_build(overridden_spec).dry_mass_kg == pytest.approx(21.5)
     with pytest.raises(ValueError, match="drag_factor"):
-        build_rocket(mission.rocket, drag_factor=0.0)
+        prepare_rocket_build(mission.rocket, drag_factor=0.0)
     with pytest.raises(ValueError, match="dry_mass_kg"):
-        build_rocket(mission.rocket, dry_mass_kg=-1.0)
+        prepare_rocket_build(mission.rocket, dry_mass_kg=-1.0)
     with pytest.raises(ValueError, match="atmosphere_path"):
         build_environment(mission.environment, "   ")
 
@@ -645,24 +668,26 @@ def test_rocket_builder_respects_mass_mode_and_fin_geometry_mode() -> None:
 
     # MassMode="measured" requires dry_mass_override_kg; MassMode="calculated" ignores it.
     with pytest.raises(ValueError, match="measured"):
-        compute_rocket_dry_mass_kg(mission.rocket, mass_mode="measured")
-    with pytest.raises(ValueError, match="measured"):
-        build_rocket(mission.rocket, mass_mode="measured")
+        prepare_rocket_build(mission.rocket, mass_mode="measured")
 
     measured_rocket = mission.rocket.model_copy(update={"dry_mass_override_kg": 21.644})
-    assert compute_rocket_dry_mass_kg(measured_rocket, mass_mode="measured") == pytest.approx(
+    assert prepare_rocket_build(measured_rocket, mass_mode="measured").dry_mass_kg == pytest.approx(
         21.644
     )
-    assert compute_rocket_dry_mass_kg(measured_rocket, mass_mode="calculated") == pytest.approx(
-        golden["dry_mass"]["wall_2mm_kg"], rel=1e-12
-    )
-    assert build_rocket(measured_rocket, mass_mode="measured").mass == pytest.approx(21.644)
-    assert build_rocket(measured_rocket, mass_mode="calculated").mass == pytest.approx(
-        golden["dry_mass"]["wall_2mm_kg"], rel=1e-12
-    )
+    assert prepare_rocket_build(
+        measured_rocket, mass_mode="calculated"
+    ).dry_mass_kg == pytest.approx(golden["dry_mass"]["wall_2mm_kg"], rel=1e-12)
+    assert build_rocket(
+        prepare_rocket_build(measured_rocket, mass_mode="measured")
+    ).mass == pytest.approx(21.644)
+    assert build_rocket(
+        prepare_rocket_build(measured_rocket, mass_mode="calculated")
+    ).mass == pytest.approx(golden["dry_mass"]["wall_2mm_kg"], rel=1e-12)
 
     # FinGeometryMode="trapezoidal" derives area-preserving trapezoidal fins or uses explicit dims.
-    trap_derived_rkt = build_rocket(mission.rocket, fin_geometry_mode="trapezoidal")
+    trap_derived_rkt = build_rocket(
+        prepare_rocket_build(mission.rocket, fin_geometry_mode="trapezoidal")
+    )
     assert len(trap_derived_rkt.aerodynamic_surfaces) >= 2
     explicit_fins = mission.rocket.fins.model_copy(
         update={
@@ -673,23 +698,27 @@ def test_rocket_builder_respects_mass_mode_and_fin_geometry_mode() -> None:
         }
     )
     trap_explicit_spec = mission.rocket.model_copy(update={"fins": explicit_fins})
+    trap_prepared = prepare_rocket_build(
+        trap_explicit_spec,
+        mass_mode="calculated",
+        fin_geometry_mode="trapezoidal",
+    )
     trap_result = run_flight(
         mission.model_copy(update={"rocket": trap_explicit_spec}),
         nc_path,
-        mass_mode="calculated",
-        fin_geometry_mode="trapezoidal",
+        prepared_rocket=trap_prepared,
         output_selection=OutputSelection(altitude_agl=True),
     )
     assert trap_result.apogee_agl_m > 3000.0
     assert len(trap_result.altitude_agl_series) > 50
 
     with pytest.raises(ValueError, match="mass_mode"):
-        compute_rocket_dry_mass_kg(mission.rocket, mass_mode="invalid")  # type: ignore[arg-type]
+        prepare_rocket_build(mission.rocket, mass_mode="invalid")  # type: ignore[arg-type]
     with pytest.raises(ValueError, match="fin_geometry_mode"):
-        build_rocket(mission.rocket, fin_geometry_mode="elliptical")  # type: ignore[arg-type]
+        prepare_rocket_build(mission.rocket, fin_geometry_mode="elliptical")  # type: ignore[arg-type]
 
 
-def test_compute_rocket_dry_mass_includes_nose_shell_and_matches_physics_layer() -> None:
+def test_prepare_rocket_build_includes_nose_shell_and_matches_physics_layer() -> None:
     from hefesto.physics import derive_dry_mass
 
     mission, _ = _load_real_mission()
@@ -699,14 +728,15 @@ def test_compute_rocket_dry_mass_includes_nose_shell_and_matches_physics_layer()
         update={"nose_cone": rocket.nose_cone.model_copy(update={"shell": shell})}
     )
 
-    assert compute_rocket_dry_mass_kg(with_shell) == pytest.approx(
-        compute_rocket_dry_mass_kg(rocket) + shell.mass_kg, rel=1e-12
+    prepared_base = prepare_rocket_build(rocket)
+    prepared_shell = prepare_rocket_build(with_shell)
+    assert prepared_shell.dry_mass_kg == pytest.approx(
+        prepared_base.dry_mass_kg + shell.mass_kg, rel=1e-12
     )
-    # Cross-layer parity: adapters duplicate the component sum (no physics import allowed).
-    assert compute_rocket_dry_mass_kg(with_shell) == pytest.approx(
+    assert prepared_shell.dry_mass_kg == pytest.approx(derive_dry_mass(with_shell), rel=1e-12)
+    assert build_rocket(prepared_shell).mass == pytest.approx(
         derive_dry_mass(with_shell), rel=1e-12
     )
-    assert build_rocket(with_shell).mass == pytest.approx(derive_dry_mass(with_shell), rel=1e-12)
 
 
 def test_isa_environment_reproduces_ork_reference_profile_and_keeps_era5_default() -> None:
@@ -750,9 +780,9 @@ def test_isa_environment_reproduces_ork_reference_profile_and_keeps_era5_default
 def test_build_rocket_scales_inertia_tensor_with_measured_dry_mass() -> None:
     golden = json.loads(GOLDEN_PATH.read_text(encoding="utf-8"))
     mission, _ = _load_real_mission()
-    calculated_dry_mass_kg = compute_rocket_dry_mass_kg(
+    calculated_dry_mass_kg = prepare_rocket_build(
         mission.rocket, mass_mode="calculated"
-    )
+    ).dry_mass_kg
     assert calculated_dry_mass_kg == pytest.approx(
         golden["dry_mass"]["wall_2mm_kg"], rel=1e-12
     )
@@ -762,7 +792,7 @@ def test_build_rocket_scales_inertia_tensor_with_measured_dry_mass() -> None:
         update={"dry_mass_override_kg": measured_mass_kg}
     )
     inertia_scale = measured_mass_kg / calculated_dry_mass_kg
-    built = build_rocket(measured_rocket, mass_mode="measured")
+    built = build_rocket(prepare_rocket_build(measured_rocket, mass_mode="measured"))
 
     assert built.mass == pytest.approx(measured_mass_kg)
     assert built.I_11_without_motor == pytest.approx(
@@ -774,14 +804,14 @@ def test_build_rocket_scales_inertia_tensor_with_measured_dry_mass() -> None:
     assert built.I_11_without_motor > measured_rocket.inertia_kg_m2[0]
 
     # Calculated mode and the Golden Master keep the catalog tensor untouched.
-    calculated_built = build_rocket(measured_rocket, mass_mode="calculated")
+    calculated_built = build_rocket(prepare_rocket_build(measured_rocket, mass_mode="calculated"))
     assert calculated_built.I_11_without_motor == pytest.approx(
         measured_rocket.inertia_kg_m2[0], rel=1e-12
     )
     assert calculated_built.I_33_without_motor == pytest.approx(
         measured_rocket.inertia_kg_m2[2], rel=1e-12
     )
-    golden_rocket = build_rocket(mission.rocket)
+    golden_rocket = build_rocket(prepare_rocket_build(mission.rocket))
     assert golden_rocket.I_11_without_motor == pytest.approx(
         mission.rocket.inertia_kg_m2[0], rel=1e-12
     )
@@ -790,7 +820,113 @@ def test_build_rocket_scales_inertia_tensor_with_measured_dry_mass() -> None:
     same_mass = mission.rocket.model_copy(
         update={"dry_mass_override_kg": calculated_dry_mass_kg}
     )
-    same_built = build_rocket(same_mass, mass_mode="measured")
+    same_built = build_rocket(prepare_rocket_build(same_mass, mass_mode="measured"))
     assert same_built.I_11_without_motor == pytest.approx(
         same_mass.inertia_kg_m2[0], rel=1e-12
     )
+
+
+def test_render_rocket_draw_restores_backend_and_figures_on_exception_and_serializes_threads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sentinel_fig, _ = plt.subplots()
+    sentinel_num = sentinel_fig.number
+    figs_before = list(plt.get_fignums())
+
+    backend_calls: list[str] = []
+    current_backend = "TkAgg"
+
+    def fake_get_backend() -> str:
+        return current_backend
+
+    def fake_switch_backend(name: str) -> None:
+        nonlocal current_backend
+        backend_calls.append(name)
+        current_backend = name
+
+    monkeypatch.setattr(matplotlib, "get_backend", fake_get_backend)
+    monkeypatch.setattr(plt, "switch_backend", fake_switch_backend)
+
+    def failing_draw(*, filename: str) -> None:
+        plt.figure()
+        raise RuntimeError(f"draw failed for {filename}")
+
+    fake_rocket = SimpleNamespace(draw=failing_draw)
+    with pytest.raises(RuntimeError, match="draw failed"):
+        _render_rocket_draw_png_b64(fake_rocket)  # type: ignore[arg-type]
+
+    assert backend_calls == ["Agg", "TkAgg"]
+    assert current_backend == "TkAgg"
+    assert plt.fignum_exists(sentinel_num)
+    assert list(plt.get_fignums()) == figs_before
+
+    # Verify concurrent calls are serialized by _MPL_DRAW_LOCK without overlapping draw().
+    active = 0
+    max_active = 0
+    counter_lock = threading.Lock()
+    results: list[str | None] = []
+
+    def slow_draw(*, filename: str) -> None:
+        nonlocal active, max_active
+        with counter_lock:
+            active += 1
+            max_active = max(max_active, active)
+        time.sleep(0.03)
+        Path(filename).write_bytes(b"\x89PNG\r\n\x1a\n")
+        with counter_lock:
+            active -= 1
+
+    concurrent_rocket = SimpleNamespace(draw=slow_draw)
+
+    def worker() -> None:
+        results.append(_render_rocket_draw_png_b64(concurrent_rocket))  # type: ignore[arg-type]
+
+    threads = [threading.Thread(target=worker) for _ in range(3)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert max_active == 1
+    assert len(results) == 3
+    assert all(item is not None for item in results)
+    assert current_backend == "TkAgg"
+    plt.close(sentinel_fig)
+
+
+def test_flight_runner_propagates_explicit_drag_curves_without_private_rocket_attrs() -> None:
+    mission, nc_path = _load_real_mission(terminate_on_apogee=True)
+    prepared_rocket = prepare_rocket_build(mission.rocket, drag_factor=1.15)
+
+    def _build_rocket_without_private_drag_attrs(prepared: object) -> object:
+        rocket = build_rocket(prepared)  # type: ignore[arg-type]
+        for attr in ("_power_off_drag_input", "_power_on_drag_input"):
+            if hasattr(rocket, attr):
+                delattr(rocket, attr)
+        assert not hasattr(rocket, "_power_off_drag_input")
+        assert not hasattr(rocket, "_power_on_drag_input")
+        return rocket
+
+    with patch(
+        "hefesto.adapters.rocketpy.flight_runner.build_rocket",
+        side_effect=_build_rocket_without_private_drag_attrs,
+    ):
+        result_with_drag = run_flight(
+            mission,
+            nc_path,
+            prepared_rocket=prepared_rocket,
+            output_selection=OutputSelection(drag=True),
+        )
+        assert result_with_drag.power_off_drag_curve == prepared_rocket.power_off_drag_curve
+        assert result_with_drag.power_on_drag_curve == prepared_rocket.power_on_drag_curve
+        assert len(result_with_drag.power_off_drag_curve) >= 2
+        assert len(result_with_drag.power_on_drag_curve) >= 2
+
+        result_without_drag = run_flight(
+            mission,
+            nc_path,
+            prepared_rocket=prepared_rocket,
+            output_selection=OutputSelection(drag=False),
+        )
+        assert result_without_drag.power_off_drag_curve == ()
+        assert result_without_drag.power_on_drag_curve == ()

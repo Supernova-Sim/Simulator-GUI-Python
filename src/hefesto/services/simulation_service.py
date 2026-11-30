@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import math
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
 
-from hefesto.adapters import run_flight
+from hefesto.adapters import DragModelProtocol, run_flight
 from hefesto.domain import (
     AssetCategory,
     BallisticsResult,
+    DragCurveSpec,
     FinGeometryMode,
     GeometryValidationError,
     LaunchConfig,
@@ -17,11 +20,20 @@ from hefesto.domain import (
     MissionSpec,
     MotorCasingSpec,
     MotorOverride,
+    MotorSpec,
     OutputSelection,
+    PreparedMotorBuild,
+    PreparedRocketBuild,
     RocketSpec,
     SafetyReport,
     SimulationConfig,
     SimulationResult,
+)
+from hefesto.physics import (
+    derive_dry_mass,
+    derive_effective_grain_geometry,
+    derive_rocket_structure,
+    validate_grain_casing_fit,
 )
 from hefesto.services.asset_service import resolve_asset_path
 from hefesto.services.catalog_service import (
@@ -42,6 +54,164 @@ from hefesto.services.motor_service import (
     run_motor_ballistics_for_preset,
 )
 from hefesto.services.rocket_service import build_rocket_spec
+
+_MOTOR_COORDINATE_SYSTEM = "nozzle_to_combustion_chamber"
+_ROCKET_COORDINATE_SYSTEM = "nose_to_tail"
+
+
+def _require_positive_finite(value: float, name: str) -> float:
+    if isinstance(value, bool) or not math.isfinite(value) or value <= 0.0:
+        raise ValueError(f"{name} must be finite and > 0, got {value!r}")
+    return float(value)
+
+
+def _scale_xy_curve(
+    points: Sequence[tuple[float, float]],
+    *,
+    factor: float,
+    label: str,
+) -> tuple[tuple[float, float], ...]:
+    scaled: list[tuple[float, float]] = []
+    prev_x: float | None = None
+    for idx, (x_raw, y_raw) in enumerate(points):
+        x_val = float(x_raw)
+        y_val = float(y_raw) * factor
+        if not (math.isfinite(x_val) and math.isfinite(y_val)) or x_val < 0.0 or y_val < 0.0:
+            raise ValueError(f"{label} point [{idx}] must be finite and >= 0: {(x_val, y_val)!r}")
+        if prev_x is not None and x_val <= prev_x:
+            raise ValueError(f"{label} abscissa must strictly increase at [{idx}]")
+        prev_x = x_val
+        scaled.append((x_val, y_val))
+    if len(scaled) < 2:
+        raise ValueError(f"{label} requires at least 2 points, got {len(scaled)}")
+    return tuple(scaled)
+
+
+def _resolve_rocket_drag_specs(rocket: RocketSpec) -> tuple[DragCurveSpec, DragCurveSpec]:
+    """Dispatch RocketSpec.drag_source into its (power_off, power_on) curve pair."""
+    if rocket.drag_source == "legacy_csv":
+        return rocket.power_off_drag, rocket.power_on_drag
+    if rocket.drag_source in {"analytical", "ork_sim", "rasaero_csv"}:
+        curves = (rocket.power_off_drag, rocket.power_on_drag)
+        assets = [curve.asset_name for curve in curves if curve.asset_name is not None]
+        if assets:
+            raise ValueError(
+                f"drag_source={rocket.drag_source!r} requires in-memory curves, "
+                f"got CSV assets {assets!r}"
+            )
+        return curves
+    raise ValueError(f"Unsupported drag_source: {rocket.drag_source!r}")
+
+
+def prepare_motor_build(
+    motor: MotorSpec,
+    *,
+    thrust_factor: float = 1.0,
+) -> PreparedMotorBuild:
+    """Validate motor geometry via hefesto.physics and return a PreparedMotorBuild DTO."""
+    if motor.coordinate_system != _MOTOR_COORDINATE_SYSTEM:
+        raise GeometryValidationError(
+            f"Motor coordinate_system must be {_MOTOR_COORDINATE_SYSTEM!r}, "
+            f"got {motor.coordinate_system!r}"
+        )
+    factor = _require_positive_finite(thrust_factor, "thrust_factor")
+    validate_grain_casing_fit(motor)
+    effective = derive_effective_grain_geometry(motor.grains, motor.grain_separation_m)
+    thrust_curve = _scale_xy_curve(motor.thrust_curve, factor=factor, label="thrust_curve")
+    return PreparedMotorBuild(
+        motor=motor,
+        thrust_curve=thrust_curve,
+        grain_count=effective.grain_count,
+        effective_grain_outer_radius_m=effective.effective_outer_radius_m,
+        effective_grain_inner_radius_m=effective.effective_inner_radius_m,
+        effective_grain_height_m=effective.effective_height_m,
+        geometry_validated=True,
+    )
+
+
+def prepare_rocket_build(
+    rocket: RocketSpec,
+    *,
+    mass_mode: MassMode | None = None,
+    fin_geometry_mode: FinGeometryMode = "freeform",
+    drag_factor: float = 1.0,
+    thrust_factor: float = 1.0,
+    dry_mass_kg: float | None = None,
+    drag_model: DragModelProtocol | None = None,
+) -> PreparedRocketBuild:
+    """Resolve mass, inertia, drag curves, and motor geometry via hefesto.physics."""
+    if rocket.coordinate_system != _ROCKET_COORDINATE_SYSTEM:
+        raise GeometryValidationError(
+            f"Rocket coordinate_system must be {_ROCKET_COORDINATE_SYSTEM!r}, "
+            f"got {rocket.coordinate_system!r}"
+        )
+    if fin_geometry_mode not in ("freeform", "trapezoidal"):
+        raise ValueError(f"Unsupported fin_geometry_mode: {fin_geometry_mode!r}")
+    if mass_mode not in (None, "calculated", "measured"):
+        raise ValueError(f"Unsupported mass_mode: {mass_mode!r}")
+
+    factor = _require_positive_finite(drag_factor, "drag_factor")
+    resolved_inertia_kg_m2 = rocket.inertia_kg_m2
+    resolved_mass_mode: MassMode
+    if dry_mass_kg is not None:
+        resolved_mass_kg = _require_positive_finite(dry_mass_kg, "dry_mass_kg")
+        resolved_mass_mode = "calculated" if mass_mode is None else mass_mode
+    elif mass_mode == "measured":
+        if rocket.dry_mass_override_kg is None:
+            raise ValueError(
+                "mass_mode='measured' requires rocket.dry_mass_override_kg to be set"
+            )
+        resolved_mass_kg = _require_positive_finite(
+            rocket.dry_mass_override_kg, "dry_mass_override_kg"
+        )
+        calculated_mass_kg = derive_rocket_structure(rocket).dry_mass_kg
+        inertia_scale = resolved_mass_kg / calculated_mass_kg
+        if inertia_scale != 1.0:
+            i_t1, i_t2, i_l = rocket.inertia_kg_m2
+            resolved_inertia_kg_m2 = (
+                i_t1 * inertia_scale,
+                i_t2 * inertia_scale,
+                i_l * inertia_scale,
+            )
+        resolved_mass_mode = "measured"
+    elif mass_mode == "calculated":
+        resolved_mass_kg = _require_positive_finite(
+            derive_rocket_structure(rocket).dry_mass_kg, "dry_mass_kg"
+        )
+        resolved_mass_mode = "calculated"
+    else:
+        resolved_mass_kg = _require_positive_finite(derive_dry_mass(rocket), "dry_mass_kg")
+        resolved_mass_mode = "measured" if rocket.dry_mass_override_kg is not None else "calculated"
+
+    motor_build = prepare_motor_build(rocket.motor, thrust_factor=thrust_factor)
+
+    if drag_model is None:
+        power_off_spec, power_on_spec = _resolve_rocket_drag_specs(rocket)
+        power_off_curve = _scale_xy_curve(
+            power_off_spec.points, factor=factor, label="power_off_drag"
+        )
+        power_on_curve = _scale_xy_curve(
+            power_on_spec.points, factor=factor, label="power_on_drag"
+        )
+    else:
+        power_off_curve = _scale_xy_curve(
+            drag_model.power_off_curve(), factor=factor, label="power_off_drag"
+        )
+        power_on_curve = _scale_xy_curve(
+            drag_model.power_on_curve(), factor=factor, label="power_on_drag"
+        )
+
+    return PreparedRocketBuild(
+        rocket=rocket,
+        motor_build=motor_build,
+        dry_mass_kg=resolved_mass_kg,
+        center_of_mass_without_motor_m=rocket.center_of_mass_without_motor_m,
+        inertia_kg_m2=resolved_inertia_kg_m2,
+        power_off_drag_curve=power_off_curve,
+        power_on_drag_curve=power_on_curve,
+        fin_geometry_mode=fin_geometry_mode,
+        mass_mode=resolved_mass_mode,
+    )
 
 
 def build_mission_from_selection(
@@ -235,16 +405,20 @@ def run_deterministic(
     )
     resolved_rocket = mission.rocket.model_copy(update={"motor": resolved_motor})
     resolved_mission = mission.model_copy(update={"rocket": resolved_rocket})
+    prepared_rocket = prepare_rocket_build(
+        resolved_rocket,
+        mass_mode=config.mass_mode,
+        fin_geometry_mode=config.fin_geometry_mode,
+        drag_factor=config.drag_factor,
+        thrust_factor=config.thrust_factor,
+    )
 
     try:
         flight_result = run_flight(
             resolved_mission,
             atmosphere_path,
+            prepared_rocket=prepared_rocket,
             output_selection=config.output_selection,
-            drag_factor=config.drag_factor,
-            thrust_factor=config.thrust_factor,
-            mass_mode=config.mass_mode,
-            fin_geometry_mode=config.fin_geometry_mode,
         )
     except GeometryValidationError:
         raise
@@ -296,6 +470,8 @@ __all__ = [
     "build_mission_from_preset",
     "build_mission_from_selection",
     "compose_simulation_config",
+    "prepare_motor_build",
+    "prepare_rocket_build",
     "run_ballistics_check",
     "run_deterministic",
 ]

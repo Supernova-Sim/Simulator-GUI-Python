@@ -12,7 +12,6 @@ from hefesto.adapters import (
     OutputSelection,
     build_rocket,
     build_solid_motor,
-    compute_rocket_dry_mass_kg,
     run_flight,
     run_openmotor_ric,
 )
@@ -26,6 +25,7 @@ from hefesto.domain import (
     TubeComponent,
 )
 from hefesto.physics import derive_dry_mass, evaluate_motor_safety
+from hefesto.services import prepare_motor_build, prepare_rocket_build
 from hefesto.storage import (
     AssetStore,
     CatalogStore,
@@ -139,19 +139,19 @@ def test_golden_dry_mass_parity_for_2mm_and_3mm_walls() -> None:
     mission_2mm, _ = _build_mission_from_catalog(wall_thickness_m=None)
     mission_3mm, _ = _build_mission_from_catalog(wall_thickness_m=0.003)
 
-    assert compute_rocket_dry_mass_kg(mission_2mm.rocket) == pytest.approx(
+    assert prepare_rocket_build(mission_2mm.rocket).dry_mass_kg == pytest.approx(
         golden["wall_2mm_kg"], rel=1e-12
     )
     assert derive_dry_mass(mission_2mm.rocket) == pytest.approx(golden["wall_2mm_kg"], rel=1e-12)
-    assert compute_rocket_dry_mass_kg(mission_2mm.rocket) == pytest.approx(
+    assert prepare_rocket_build(mission_2mm.rocket).dry_mass_kg == pytest.approx(
         golden["wall_2mm_reference_kg"], abs=5e-4
     )
 
-    assert compute_rocket_dry_mass_kg(mission_3mm.rocket) == pytest.approx(
+    assert prepare_rocket_build(mission_3mm.rocket).dry_mass_kg == pytest.approx(
         golden["wall_3mm_kg"], rel=1e-12
     )
     assert derive_dry_mass(mission_3mm.rocket) == pytest.approx(golden["wall_3mm_kg"], rel=1e-12)
-    assert compute_rocket_dry_mass_kg(mission_3mm.rocket) == pytest.approx(
+    assert prepare_rocket_build(mission_3mm.rocket).dry_mass_kg == pytest.approx(
         golden["wall_3mm_reference_kg"], abs=2e-3
     )
 
@@ -176,7 +176,7 @@ def test_golden_rocketpy_88deg_flight_parity_from_eng_and_ric() -> None:
     assert mission_eng.rocket.coordinate_system == expected_inputs["rocket_coordinate_system"]
     assert mission_eng.rocket.motor.coordinate_system == expected_inputs["motor_coordinate_system"]
 
-    solid_motor = build_solid_motor(mission_eng.rocket.motor)
+    solid_motor = build_solid_motor(prepare_motor_build(mission_eng.rocket.motor))
     assert solid_motor.dry_mass == pytest.approx(expected_inputs["motor_dry_mass_kg"], rel=1e-12)
     assert (solid_motor.dry_I_11, solid_motor.dry_I_22, solid_motor.dry_I_33) == pytest.approx(
         tuple(expected_inputs["motor_dry_inertia_kg_m2"]), rel=1e-12
@@ -188,7 +188,8 @@ def test_golden_rocketpy_88deg_flight_parity_from_eng_and_ric() -> None:
         expected_inputs["grains_center_of_mass_m"], rel=1e-12
     )
 
-    rocket = build_rocket(mission_eng.rocket, motor=solid_motor)
+    prepared_eng = prepare_rocket_build(mission_eng.rocket)
+    rocket = build_rocket(prepared_eng, motor=solid_motor)
     assert rocket.mass == pytest.approx(expected_inputs["dry_mass_kg"], rel=1e-12)
     assert rocket.center_of_mass_without_motor == pytest.approx(
         expected_inputs["center_of_mass_without_motor_m"], rel=1e-12
@@ -199,7 +200,12 @@ def test_golden_rocketpy_88deg_flight_parity_from_eng_and_ric() -> None:
         rocket.I_33_without_motor,
     ) == pytest.approx(tuple(expected_inputs["inertia_kg_m2"]), rel=1e-12)
 
-    flight_eng = run_flight(mission_eng, nc_path, output_selection=OutputSelection.all())
+    flight_eng = run_flight(
+        mission_eng,
+        nc_path,
+        prepared_rocket=prepared_eng,
+        output_selection=OutputSelection.all(),
+    )
     for metric_key, expected_value in expected_metrics.items():
         actual_value = getattr(flight_eng, metric_key)
         assert actual_value == pytest.approx(expected_value, rel=1e-6), (
@@ -213,7 +219,9 @@ def test_golden_rocketpy_88deg_flight_parity_from_eng_and_ric() -> None:
 
     # Full .ric -> OpenMotor -> SolidMotor -> Rocket -> Flight parity.
     mission_ric, _ = _build_mission_from_catalog(use_ric_ballistics=True)
-    flight_ric = run_flight(mission_ric, nc_path)
+    flight_ric = run_flight(
+        mission_ric, nc_path, prepared_rocket=prepare_rocket_build(mission_ric.rocket)
+    )
     assert flight_ric.apogee_agl_m == pytest.approx(expected_metrics["apogee_agl_m"], rel=1e-4)
     assert flight_ric.max_mach == pytest.approx(expected_metrics["max_mach"], rel=1e-4)
     assert flight_ric.min_static_margin_calibers == pytest.approx(

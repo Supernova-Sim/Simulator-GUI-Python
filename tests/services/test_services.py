@@ -708,6 +708,10 @@ def test_inspect_saved_motor_catalog_database_and_execution_audit_report(
     assert by_path["grains.0.properties.length"].applied_value == pytest.approx(0.14)
     assert by_path["grains.0.properties.length"].changed is True
     assert report.rocket_modified_in_session is True
+    assert report.dry_center_of_mass_m is not None and report.dry_center_of_mass_m > 0.0
+    assert report.dry_static_margin_calibers is not None
+    assert report.loaded_static_margin_calibers is not None
+    assert report.dry_static_margin_calibers > report.loaded_static_margin_calibers
     assert any("Quantidade de componentes" in note for note in report.rocket_modification_notes)
     assert any(
         "nose_cone" in line and cfg.mission.rocket.nose_cone.name in line

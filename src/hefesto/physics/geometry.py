@@ -150,12 +150,28 @@ def derive_effective_grain_geometry(
         weighted_outer_radius += grain.outer_radius_m * grain.length_m
 
     grain_count = len(grains)
-    effective_height_m = total_propellant_length_m / grain_count
-    effective_outer_radius_m = weighted_outer_radius / total_propellant_length_m
-    inner_sq = max(
-        0.0,
-        effective_outer_radius_m**2 - total_volume_m3 / (math.pi * total_propellant_length_m),
+    # Preserve exact dimensions when uniform to avoid 1-ULP drift in RocketPy burn ODEs.
+    uniform_length = all(g.length_m == grains[0].length_m for g in grains)
+    uniform_outer = all(g.outer_radius_m == grains[0].outer_radius_m for g in grains)
+    uniform_inner = uniform_outer and all(
+        g.inner_radius_m == grains[0].inner_radius_m for g in grains
     )
+    effective_height_m = (
+        grains[0].length_m if uniform_length else total_propellant_length_m / grain_count
+    )
+    effective_outer_radius_m = (
+        grains[0].outer_radius_m
+        if uniform_outer
+        else weighted_outer_radius / total_propellant_length_m
+    )
+    if uniform_inner:
+        effective_inner_radius_m = grains[0].inner_radius_m
+    else:
+        inner_sq = max(
+            0.0,
+            effective_outer_radius_m**2 - total_volume_m3 / (math.pi * total_propellant_length_m),
+        )
+        effective_inner_radius_m = math.sqrt(inner_sq)
     return EffectiveGrainGeometry(
         grain_count=grain_count,
         total_propellant_length_m=total_propellant_length_m,
@@ -163,7 +179,7 @@ def derive_effective_grain_geometry(
         total_volume_m3=total_volume_m3,
         effective_height_m=effective_height_m,
         effective_outer_radius_m=effective_outer_radius_m,
-        effective_inner_radius_m=math.sqrt(inner_sq),
+        effective_inner_radius_m=effective_inner_radius_m,
     )
 
 

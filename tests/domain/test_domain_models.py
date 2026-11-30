@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import pickle
 from datetime import UTC, datetime
 
@@ -38,6 +39,8 @@ from hefesto.domain import (
     OutputSelection,
     ParachuteSpec,
     PointMassComponent,
+    PreparedMotorBuild,
+    PreparedRocketBuild,
     RailButtonsSpec,
     RocketPreset,
     RocketSpec,
@@ -799,3 +802,96 @@ def test_simulation_config_mass_fin_modes_and_output_selection() -> None:
         SimulationConfig(mission=mission, drag_factor=0.0)
     with pytest.raises(ValidationError):
         SimulationConfig(mission=mission, thrust_factor=-1.0)
+
+
+def _sample_prepared_motor_build() -> PreparedMotorBuild:
+    motor = _sample_motor()
+    return PreparedMotorBuild(
+        motor=motor,
+        thrust_curve=motor.thrust_curve,
+        grain_count=len(motor.grains),
+        effective_grain_outer_radius_m=0.049345,
+        effective_grain_inner_radius_m=0.02228227995515719,
+        effective_grain_height_m=0.16,
+        geometry_validated=True,
+    )
+
+
+def _sample_prepared_rocket_build() -> PreparedRocketBuild:
+    rocket = _sample_rocket()
+    return PreparedRocketBuild(
+        rocket=rocket,
+        motor_build=_sample_prepared_motor_build(),
+        dry_mass_kg=21.644,
+        center_of_mass_without_motor_m=rocket.center_of_mass_without_motor_m,
+        inertia_kg_m2=rocket.inertia_kg_m2,
+        power_off_drag_curve=rocket.power_off_drag.points,
+        power_on_drag_curve=rocket.power_on_drag.points,
+        fin_geometry_mode="freeform",
+        mass_mode="calculated",
+    )
+
+
+def test_prepared_motor_build_contract_invariants_and_pickle() -> None:
+    dto = _sample_prepared_motor_build()
+
+    # Immutability (frozen=True).
+    with pytest.raises(ValidationError):
+        dto.grain_count = 3  # type: ignore[misc]
+
+    # Rejects unknown fields (extra="forbid").
+    with pytest.raises(ValidationError):
+        PreparedMotorBuild.model_validate({**dto.model_dump(), "unexpected_field": 123})
+
+    # Geometry validation guard requires Literal[True].
+    with pytest.raises(ValidationError):
+        PreparedMotorBuild.model_validate({**dto.model_dump(), "geometry_validated": False})
+
+    # Rejects NaN and Inf (allow_inf_nan=False).
+    for bad_value in (math.nan, math.inf, -math.inf):
+        with pytest.raises(ValidationError):
+            PreparedMotorBuild.model_validate(
+                {**dto.model_dump(), "effective_grain_height_m": bad_value}
+            )
+        with pytest.raises(ValidationError):
+            PreparedMotorBuild.model_validate(
+                {**dto.model_dump(), "effective_grain_outer_radius_m": bad_value}
+            )
+
+    # Pickle round-trip for nicegui.run.cpu_bound process boundaries.
+    restored = pickle.loads(pickle.dumps(dto))
+    assert restored == dto
+
+
+def test_prepared_rocket_build_contract_invariants_and_pickle() -> None:
+    dto = _sample_prepared_rocket_build()
+
+    # Immutability (frozen=True).
+    with pytest.raises(ValidationError):
+        dto.dry_mass_kg = 25.0  # type: ignore[misc]
+
+    # Rejects unknown fields (extra="forbid").
+    with pytest.raises(ValidationError):
+        PreparedRocketBuild.model_validate({**dto.model_dump(), "unexpected_field": "x"})
+
+    # Nested motor_build preserves geometry_validated=Literal[True] guard.
+    bad_motor_dump = {**dto.motor_build.model_dump(), "geometry_validated": False}
+    with pytest.raises(ValidationError):
+        PreparedRocketBuild.model_validate({**dto.model_dump(), "motor_build": bad_motor_dump})
+
+    # Rejects NaN and Inf (allow_inf_nan=False).
+    for bad_value in (math.nan, math.inf, -math.inf):
+        with pytest.raises(ValidationError):
+            PreparedRocketBuild.model_validate({**dto.model_dump(), "dry_mass_kg": bad_value})
+        with pytest.raises(ValidationError):
+            PreparedRocketBuild.model_validate(
+                {**dto.model_dump(), "center_of_mass_without_motor_m": bad_value}
+            )
+        with pytest.raises(ValidationError):
+            PreparedRocketBuild.model_validate(
+                {**dto.model_dump(), "power_off_drag_curve": ((0.0, bad_value), (1.0, 0.5))}
+            )
+
+    # Pickle round-trip for nicegui.run.cpu_bound process boundaries.
+    restored = pickle.loads(pickle.dumps(dto))
+    assert restored == dto

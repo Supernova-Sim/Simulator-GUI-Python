@@ -100,6 +100,8 @@ from hefesto.services.simulation_service import (
     build_mission_from_preset,
     build_mission_from_selection,
     compose_simulation_config,
+    prepare_motor_build,
+    prepare_rocket_build,
     run_ballistics_check,
     run_deterministic,
 )
@@ -158,6 +160,8 @@ __all__ = [
     "load_run_snapshot",
     "load_site_preset",
     "load_thrust_curve_asset",
+    "prepare_motor_build",
+    "prepare_rocket_build",
     "preview_ork_import",
     "preview_rocket_drag_curves",
     "recalculate_casing",
