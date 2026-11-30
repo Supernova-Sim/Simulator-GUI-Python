@@ -16,6 +16,7 @@ from frontend.components import (
     render_air_brakes_panel,
     render_metric_selector,
     render_motor_overrides_editor,
+    render_rocket_blueprint,
 )
 from frontend.state import AppState, StateTopic
 from hefesto.domain import (
@@ -282,20 +283,47 @@ def render_config_page(state: AppState) -> ui.column:
                         on_click=_add_point_mass,
                     ).props("outline size=sm color=secondary")
 
+            selected_id = state.editor_state.selected_component_id
             with ui.column().classes("w-full gap-2"):
                 for orig_idx, comp in indexed:
                     if isinstance(comp, FinComponent):
-                        with ui.row().classes(
-                            "w-full items-center justify-between bg-slate-100 rounded p-2"
-                        ):
+                        fin_selected = selected_id == "fin_set"
+                        row_cls = (
+                            "w-full items-center justify-between rounded p-2 "
+                            + (
+                                "bg-violet-50 border-2 border-violet-600"
+                                if fin_selected
+                                else "bg-slate-100"
+                            )
+                        )
+                        with ui.row().classes(row_cls):
                             ui.label(
                                 f"[Aletas] {comp.name} · pos={comp.position_m:.3f} m · "
                                 f"count={comp.count} (editável na Seção B)"
                             ).classes("text-xs text-slate-600")
+                            ui.button(
+                                icon="center_focus_strong",
+                                on_click=lambda: state.editor_state.select_blueprint_component(
+                                    "fin_set"
+                                ),
+                            ).props("flat dense round color=deep-purple")
                         continue
 
-                    with ui.card().classes("w-full p-3 bg-slate-50 border border-slate-200"):
+                    comp_id = f"component:{orig_idx}"
+                    is_selected = selected_id == comp_id
+                    card_cls = (
+                        "w-full p-3 bg-violet-50 border-2 border-violet-600"
+                        if is_selected
+                        else "w-full p-3 bg-slate-50 border border-slate-200"
+                    )
+                    with ui.card().classes(card_cls):
                         with ui.row().classes("w-full items-end gap-2 flex-wrap"):
+                            ui.button(
+                                icon="center_focus_strong",
+                                on_click=lambda cid=comp_id: (
+                                    state.editor_state.select_blueprint_component(cid)
+                                ),
+                            ).props("flat dense round color=deep-purple")
                             name_in = ui.input(label="Nome", value=comp.name).classes("w-44")
                             pos_in = ui.number(
                                 label="Posição (m)",
@@ -1240,6 +1268,10 @@ def render_config_page(state: AppState) -> ui.column:
                     return
                 try:
                     state.load_rocket_into_config(new_id)
+                    state.editor_state.baseline_blueprint_snapshot = (
+                        state.editor_state.working_rocket_spec
+                    )
+                    state.editor_state.selected_component_id = None
                     render_structure_summary_card.refresh()
                     render_components_section.refresh()
                     render_aero_recovery_section.refresh()
@@ -1331,6 +1363,7 @@ def render_config_page(state: AppState) -> ui.column:
                 ).props("outline color=positive")
 
         render_structure_summary_card()
+        render_rocket_blueprint(state)
         render_components_section()
         render_aero_recovery_section()
         render_aerodynamics_section()
@@ -1449,9 +1482,15 @@ def render_config_page(state: AppState) -> ui.column:
                         ),
                     ).classes("text-xs")
 
+    last_selected_component = [state.editor_state.selected_component_id]
+
     def _refresh_summary() -> None:
         render_structure_summary_card.refresh()
         render_aerodynamics_section.refresh()
+        current_selected = state.editor_state.selected_component_id
+        if current_selected != last_selected_component[0]:
+            last_selected_component[0] = current_selected
+            render_components_section.refresh()
 
     unsub = state.subscribe(
         _refresh_summary,

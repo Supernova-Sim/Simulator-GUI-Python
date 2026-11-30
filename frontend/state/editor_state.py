@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Literal
 
 from frontend.state.catalog_state import CatalogState
+from frontend.state.topics import StateTopic
 from hefesto.domain import (
     AirBrakeActuatorSpec,
     AirBrakeAnalyticalDragSpec,
@@ -50,6 +53,8 @@ from hefesto.services import (
     with_analytical_drag,
 )
 
+BlueprintViewMode = Literal["cutaway", "external", "ghost_diff"]
+
 
 @dataclass
 class RocketEditorState:
@@ -81,6 +86,37 @@ class RocketEditorState:
     air_brakes_control: AirBrakeControlSpec | None = None
     air_brakes_csv_filename: str | None = None
     air_brakes_csv_points: tuple[tuple[float, float, float], ...] = ()
+    selected_component_id: str | None = None
+    blueprint_view_mode: BlueprintViewMode = "cutaway"
+    baseline_blueprint_snapshot: RocketSpec | None = None
+    _topic_notifier: Callable[[StateTopic], None] | None = field(
+        default=None, repr=False, compare=False
+    )
+
+    def bind_topic_notifier(self, notifier: Callable[[StateTopic], None] | None) -> None:
+        """Bind a topic-scoped notification callback (e.g. AppState.notify)."""
+        self._topic_notifier = notifier
+
+    def select_blueprint_component(self, component_id: str | None) -> str | None:
+        """Select or clear the highlighted component in the 2D blueprint and emit EDITOR."""
+        cleaned = (
+            component_id.strip()
+            if isinstance(component_id, str) and component_id.strip()
+            else None
+        )
+        self.selected_component_id = cleaned
+        if self._topic_notifier is not None:
+            self._topic_notifier(StateTopic.EDITOR)
+        return self.selected_component_id
+
+    def set_blueprint_view_mode(self, mode: BlueprintViewMode) -> BlueprintViewMode:
+        """Switch blueprint view mode ('cutaway', 'external', 'ghost_diff') and emit EDITOR."""
+        if mode not in ("cutaway", "external", "ghost_diff"):
+            raise ValueError(f"Modo de visualização inválido para o blueprint: {mode!r}")
+        self.blueprint_view_mode = mode
+        if self._topic_notifier is not None:
+            self._topic_notifier(StateTopic.EDITOR)
+        return self.blueprint_view_mode
 
     def ensure_working_rocket(
         self,
@@ -95,6 +131,8 @@ class RocketEditorState:
                 repo_root=self.repo_root,
             )
             self.is_dirty = False
+            if self.baseline_blueprint_snapshot is None:
+                self.baseline_blueprint_snapshot = self.working_rocket_spec
         return self.working_rocket_spec
 
     def update_working_rocket(
@@ -128,6 +166,8 @@ class RocketEditorState:
         self.rasaero_mach_range = None
         self.air_brakes_csv_filename = None
         self.air_brakes_csv_points = ()
+        self.baseline_blueprint_snapshot = reloaded
+        self.selected_component_id = None
         return reloaded
 
     def save_working_rocket_preset(
@@ -264,6 +304,8 @@ class RocketEditorState:
     ) -> tuple[CasingResizeResult, bool]:
         """Resize motor casing and return (resize_result, rocket_changed)."""
         rocket = self.ensure_working_rocket(selected_rocket_id, selected_motor_id)
+        if self.baseline_blueprint_snapshot is None:
+            self.baseline_blueprint_snapshot = rocket
         resolved_mode = self.casing_scaling_mode if mode is None else mode
         resolved_density = (
             self.casing_density_kg_m3
@@ -516,6 +558,8 @@ class RocketEditorState:
         overwrite: bool = False,
     ) -> OrkImportSummary:
         """Import and persist an OpenRocket .ork file via hefesto.services."""
+        if self.working_rocket_spec is not None:
+            self.baseline_blueprint_snapshot = self.working_rocket_spec
         summary = import_and_save_ork_rocket(
             source,
             rocket_id=rocket_id,
@@ -611,4 +655,4 @@ class RocketEditorState:
         self.air_brakes_control = config.mission.air_brakes_control
 
 
-__all__ = ["RocketEditorState"]
+__all__ = ["BlueprintViewMode", "RocketEditorState"]

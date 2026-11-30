@@ -75,6 +75,12 @@ from frontend.components.plotly_charts import (
     render_telemetry_tabs,
     render_trajectory_3d_chart,
 )
+from frontend.components.rocket_blueprint import (
+    BLUEPRINT_VIEW_MODE_OPTIONS,
+    build_rocket_blueprint_svg,
+    find_selected_blueprint_shape,
+    render_rocket_blueprint,
+)
 from frontend.components.safety_panel import (
     SafetyRowView,
     build_safety_rows,
@@ -86,6 +92,7 @@ __all__ = [
     "AIR_BRAKE_DRAG_MODEL_OPTIONS",
     "AIR_BRAKE_STRATEGY_OPTIONS",
     "BALLISTICS_METRIC_CATALOG",
+    "BLUEPRINT_VIEW_MODE_OPTIONS",
     "DEFAULT_BALLISTICS_METRIC_KEYS",
     "DEFAULT_CHART_MAX_MACH",
     "DEFAULT_FLIGHT_METRIC_KEYS",
@@ -114,6 +121,7 @@ __all__ = [
     "build_flight_safety_rows",
     "build_kinematics_figure",
     "build_propulsion_figure",
+    "build_rocket_blueprint_svg",
     "build_run_comparison_figure",
     "build_run_comparison_rows",
     "build_safety_rows",
@@ -121,6 +129,7 @@ __all__ = [
     "build_trajectory_3d_figure",
     "default_air_brake_control",
     "default_strategy_for_kind",
+    "find_selected_blueprint_shape",
     "format_override_label",
     "format_override_option_label",
     "format_scheduled_points",
@@ -142,6 +151,7 @@ __all__ = [
     "render_motor_import_dialog",
     "render_motor_overrides_editor",
     "render_propulsion_chart",
+    "render_rocket_blueprint",
     "render_run_comparison_panel",
     "render_safety_panel",
     "render_simulation_metrics_summary",

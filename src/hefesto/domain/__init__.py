@@ -38,6 +38,14 @@ from hefesto.domain.air_brakes import (
     TargetApogeeStrategy,
     validate_air_brake_drag_table,
 )
+from hefesto.domain.blueprint import (
+    BlueprintComponentKind,
+    BlueprintLayer,
+    BlueprintMarker,
+    BlueprintMarkerKind,
+    BlueprintPolygon,
+    RocketBlueprintGeometry,
+)
 from hefesto.domain.components import (
     FinComponent,
     PointMassComponent,
@@ -136,6 +144,11 @@ __all__ = [
     "AssetCategory",
     "AssetEntry",
     "BallisticsResult",
+    "BlueprintComponentKind",
+    "BlueprintLayer",
+    "BlueprintMarker",
+    "BlueprintMarkerKind",
+    "BlueprintPolygon",
     "CasingResizeResult",
     "CasingScalingMode",
     "CatalogDatabaseInspection",
@@ -192,6 +205,7 @@ __all__ = [
     "RicMotorAsset",
     "RicMotorCache",
     "RicMotorCacheEntry",
+    "RocketBlueprintGeometry",
     "RocketComponent",
     "RocketPreset",
     "RocketSpec",

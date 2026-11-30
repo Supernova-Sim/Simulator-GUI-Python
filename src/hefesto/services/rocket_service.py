@@ -20,6 +20,7 @@ from hefesto.domain import (
     MassMode,
     MotorCasingSpec,
     MotorSpec,
+    RocketBlueprintGeometry,
     RocketComponent,
     RocketPreset,
     RocketSpec,
@@ -31,6 +32,7 @@ from hefesto.physics import (
     GEOMETRY_TOLERANCE_M,
     ComponentMassProperties,
     StructureSummary,
+    build_rocket_blueprint_geometry,
     compute_analytical_drag_curves,
     compute_casing_shell_mass_kg,
     compute_minimum_casing_wall_thickness_m,
@@ -618,11 +620,28 @@ def rocket_preset_from_spec(
     )
 
 
+def build_working_rocket_blueprint(
+    rocket: RocketSpec,
+    motor: MotorSpec | None = None,
+    *,
+    air_brake_preview_deployment: float = 0.65,
+    cp_axial_m: float | None = None,
+) -> RocketBlueprintGeometry:
+    """Build 2D parametric blueprint geometry for the working rocket without RocketPy."""
+    return build_rocket_blueprint_geometry(
+        rocket,
+        motor=motor,
+        air_brake_preview_deployment=air_brake_preview_deployment,
+        cp_axial_m=cp_axial_m,
+    )
+
+
 __all__ = [
     "CASING_MATERIAL_DENSITY_PRESETS",
     "CASING_MATERIAL_LABELS",
     "auto_size_rocket_motor_casing",
     "build_rocket_spec",
+    "build_working_rocket_blueprint",
     "calculate_rocket_dry_mass_kg",
     "estimate_motor_casing_fixed_hardware_mass_kg",
     "import_rasaero_drag_csv",

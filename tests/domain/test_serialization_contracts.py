@@ -19,6 +19,8 @@ from hefesto.domain import (
     AirBrakeCsvTableDragSpec,
     AirBrakeDragModel,
     AirBrakeHardwareSpec,
+    BlueprintMarker,
+    BlueprintPolygon,
     ConstantDeploymentStrategy,
     DragCurveSpec,
     DragSource,
@@ -46,6 +48,7 @@ from hefesto.domain import (
     PreparedMotorBuild,
     PreparedRocketBuild,
     RailButtonsSpec,
+    RocketBlueprintGeometry,
     RocketPreset,
     RocketSpec,
     SafetyLimits,
@@ -504,4 +507,44 @@ def test_existing_catalog_jsons_and_legacy_output_selection_remain_backward_comp
     assert legacy_selection.air_brakes is False
     assert OutputSelection.none().air_brakes is False
     assert OutputSelection.all().air_brakes is True
+
+
+def test_rocket_blueprint_geometry_pickle_and_json_roundtrip() -> None:
+    blueprint = RocketBlueprintGeometry(
+        total_length_m=2.78,
+        max_radius_m=0.22,
+        shapes=(
+            BlueprintPolygon(
+                component_id="nose_cone",
+                component_kind="nose_cone",
+                label="Nose Cone",
+                layer="external",
+                points_m=((0.0, 0.0), (0.45, 0.079), (0.45, -0.079)),
+                metadata_summary="Perfil lvhaack · L=0.450 m",
+            ),
+            BlueprintPolygon(
+                component_id="motor_casing",
+                component_kind="motor_casing",
+                label="Carcaça",
+                layer="internal",
+                points_m=((1.68, 0.054), (2.78, 0.054), (2.78, 0.057), (1.68, 0.057)),
+                metadata_summary="Carcaça · L=1.100 m",
+            ),
+        ),
+        markers=(
+            BlueprintMarker(kind="cg_dry", label="CG Seco (1.233 m)", x_axial_m=1.233),
+            BlueprintMarker(kind="cg_loaded", label="CG Carregado (1.650 m)", x_axial_m=1.650),
+        ),
+        scale_bars_m=(0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 2.78),
+    )
+
+    assert pickle.loads(pickle.dumps(blueprint)) == blueprint
+    dumped = blueprint.model_dump_json()
+    assert RocketBlueprintGeometry.model_validate_json(dumped) == blueprint
+
+    payload = json.loads(dumped)
+    payload["unexpected_field"] = 1
+    with pytest.raises(ValidationError):
+        RocketBlueprintGeometry.model_validate_json(json.dumps(payload))
+
 
