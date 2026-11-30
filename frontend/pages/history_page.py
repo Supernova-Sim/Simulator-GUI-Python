@@ -12,7 +12,7 @@ from frontend.components import (
     render_safety_panel,
     render_simulation_metrics_summary,
 )
-from frontend.state import AppState
+from frontend.state import AppState, StateTopic
 from hefesto.domain import RunSummary
 
 
@@ -184,7 +184,11 @@ def render_history_page(state: AppState) -> ui.column:
         render_snapshots_list.refresh()
         render_preview.refresh()
 
-    unsub = state.subscribe(_sync_history)
+    unsub = state.subscribe(
+        _sync_history,
+        topics={StateTopic.HISTORY, StateTopic.SIMULATION},
+        is_alive=lambda: not root.is_deleted,
+    )
     _attach_client_cleanup(unsub)
     return root
 

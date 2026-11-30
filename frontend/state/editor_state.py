@@ -1,0 +1,533 @@
+"""Session rocket editor state: working spec, dirty flag, drag, casing, .ork, and overrides."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from frontend.state.catalog_state import CatalogState
+from hefesto.domain import (
+    CasingResizeResult,
+    CasingScalingMode,
+    DragSource,
+    FinGeometryMode,
+    LaunchConfig,
+    MassMode,
+    MotorOverride,
+    MotorPreset,
+    MotorSpec,
+    OrkImportSummary,
+    OutputSelection,
+    RocketSpec,
+    SimulationConfig,
+    SurfaceFinish,
+)
+from hefesto.services import (
+    DEFAULT_MIN_CASE_SAFETY_FACTOR,
+    DEFAULT_ROCKET_ID,
+    DEFAULT_TARGET_CASE_SAFETY_FACTOR,
+    auto_size_rocket_motor_casing,
+    estimate_motor_casing_fixed_hardware_mass_kg,
+    import_and_save_ork_rocket,
+    import_openmotor_ric,
+    import_rasaero_drag_csv,
+    list_rasaero_csv_angles,
+    load_drag_curve_asset,
+    load_motor_spec,
+    load_rocket_preset,
+    load_rocket_spec,
+    preview_ork_import,
+    recalculate_rocket_structure,
+    rocket_preset_from_spec,
+    save_rocket_preset,
+    update_rocket_motor_casing_length,
+    with_analytical_drag,
+)
+
+
+@dataclass
+class RocketEditorState:
+    """Editable in-memory rocket, launch, aerodynamics, casing, and motor override state."""
+
+    repo_root: str | None = None
+    working_rocket_spec: RocketSpec | None = None
+    is_dirty: bool = False
+    launch_config: LaunchConfig = field(default_factory=LaunchConfig)
+    mass_mode: MassMode = "calculated"
+    fin_geometry_mode: FinGeometryMode = "freeform"
+    drag_factor: float = 1.0
+    thrust_factor: float = 1.0
+    dry_mass_override_kg: float | None = None
+    motor_overrides: tuple[MotorOverride, ...] = ()
+    output_selection: OutputSelection = field(default_factory=OutputSelection.all)
+    casing_scaling_mode: CasingScalingMode = "tubular_delta"
+    casing_material_preset: str = "aluminum_6061_t6"
+    casing_density_kg_m3: float = 2700.0
+    casing_target_safety_factor: float = DEFAULT_TARGET_CASE_SAFETY_FACTOR
+    last_casing_resize_result: CasingResizeResult | None = None
+    rasaero_csv_content: str | None = None
+    rasaero_csv_filename: str = "rasaero.csv"
+    rasaero_alpha_deg: float = 0.0
+    rasaero_alpha_options: tuple[float, ...] = ()
+    rasaero_mach_range: tuple[float, float] | None = None
+    drag_chart_max_mach: float = 1.5
+    ork_preview_summary: OrkImportSummary | None = None
+
+    def ensure_working_rocket(
+        self,
+        selected_rocket_id: str,
+        selected_motor_id: str | None,
+    ) -> RocketSpec:
+        """Return active in-memory RocketSpec, loading the selected preset if needed."""
+        if self.working_rocket_spec is None:
+            self.working_rocket_spec = load_rocket_spec(
+                selected_rocket_id,
+                motor_id=selected_motor_id,
+                repo_root=self.repo_root,
+            )
+            self.is_dirty = False
+        return self.working_rocket_spec
+
+    def update_working_rocket(
+        self,
+        rocket: RocketSpec,
+        *,
+        mark_unsaved: bool = True,
+    ) -> RocketSpec:
+        """Store an edited RocketSpec in session memory without mutating disk presets."""
+        self.working_rocket_spec = rocket
+        self.is_dirty = mark_unsaved
+        self.dry_mass_override_kg = rocket.dry_mass_override_kg
+        return rocket
+
+    def reset_working_rocket(
+        self,
+        selected_rocket_id: str,
+        selected_motor_id: str | None,
+    ) -> RocketSpec:
+        """Discard session edits and reload the selected rocket preset from catalog."""
+        reloaded = load_rocket_spec(
+            selected_rocket_id,
+            motor_id=selected_motor_id,
+            repo_root=self.repo_root,
+        )
+        self.working_rocket_spec = reloaded
+        self.is_dirty = False
+        self.dry_mass_override_kg = reloaded.dry_mass_override_kg
+        self.rasaero_csv_content = None
+        self.rasaero_alpha_options = ()
+        self.rasaero_mach_range = None
+        return reloaded
+
+    def save_working_rocket_preset(
+        self,
+        preset_id: str,
+        *,
+        catalog_state: CatalogState,
+        preset_name: str | None = None,
+        overwrite: bool = False,
+    ) -> Path:
+        """Persist working_rocket_spec as a catalog preset, never replacing hefesto_v1."""
+        cleaned_id = preset_id.strip()
+        if not cleaned_id:
+            raise ValueError("Informe um ID válido para o novo preset de foguete.")
+        if cleaned_id == DEFAULT_ROCKET_ID:
+            raise ValueError(
+                f"Não é permitido sobrescrever o preset Golden Master '{DEFAULT_ROCKET_ID}'."
+            )
+        if (
+            not overwrite
+            and catalog_state.catalog is not None
+            and cleaned_id in catalog_state.catalog.rocket_presets
+        ):
+            raise FileExistsError(
+                f"Já existe um preset de foguete com o ID '{cleaned_id}'. "
+                "Marque 'Sobrescrever preset existente' para confirmar a substituição."
+            )
+        rocket = self.ensure_working_rocket(
+            catalog_state.selected_rocket_id,
+            catalog_state.selected_motor_id,
+        )
+        if rocket.drag_source == "rasaero_csv":
+            raise ValueError(
+                "Curvas CSV do RASAero II vivem apenas na sessão (o preset guarda um asset de "
+                "arrasto). Volte para 'CSV Legado' ou 'Analítico Geométrico' antes de salvar."
+            )
+        resolved_name = (
+            preset_name.strip() if preset_name and preset_name.strip() else cleaned_id
+        )
+        updated_rocket = rocket.model_copy(update={"name": resolved_name})
+        base_preset = (
+            load_rocket_preset(catalog_state.selected_rocket_id, repo_root=self.repo_root)
+            if catalog_state.catalog
+            and catalog_state.selected_rocket_id in catalog_state.catalog.rocket_presets
+            else None
+        )
+        preset = rocket_preset_from_spec(
+            updated_rocket,
+            motor_preset_name=catalog_state.selected_motor_id
+            or (base_preset.motor_preset_name if base_preset else None),
+            power_off_drag_asset=base_preset.power_off_drag_asset if base_preset else None,
+            power_on_drag_asset=base_preset.power_on_drag_asset if base_preset else None,
+        )
+        saved_path = save_rocket_preset(
+            preset,
+            preset_id=cleaned_id,
+            overwrite=overwrite,
+            repo_root=self.repo_root,
+        )
+        self.working_rocket_spec = updated_rocket
+        self.is_dirty = False
+        catalog_state.selected_rocket_id = cleaned_id
+        catalog_state.refresh()
+        return saved_path
+
+    def bind_motor(
+        self,
+        motor_id: str,
+        *,
+        catalog_state: CatalogState,
+    ) -> str:
+        """Select a catalog motor, rebind it into working_rocket_spec, and reset overrides."""
+        cleaned_id = motor_id.strip()
+        rocket = self.ensure_working_rocket(
+            catalog_state.selected_rocket_id,
+            catalog_state.selected_motor_id,
+        )
+        rebound_motor: MotorSpec | None = None
+        if cleaned_id:
+            rebound_motor = load_motor_spec(cleaned_id, repo_root=self.repo_root)
+        if rebound_motor is not None:
+            self.working_rocket_spec = recalculate_rocket_structure(
+                rocket.model_copy(update={"motor": rebound_motor})
+            )
+            self.is_dirty = True
+        catalog_state.selected_motor_id = cleaned_id or None
+        self.motor_overrides = ()
+        return cleaned_id
+
+    def import_motor_ric(
+        self,
+        filename: str,
+        raw_bytes: bytes,
+        *,
+        catalog_state: CatalogState,
+        save_to_catalog: bool = True,
+        overwrite: bool = False,
+    ) -> MotorPreset:
+        """Import an uploaded .ric motor and bind it to the active working rocket."""
+        preset = import_openmotor_ric(
+            filename,
+            raw_bytes,
+            save_to_catalog=save_to_catalog,
+            overwrite=overwrite,
+            repo_root=self.repo_root,
+        )
+        catalog_state.refresh()
+        catalog_state.selected_motor_id = preset.name
+        self.motor_overrides = ()
+        motor_spec = load_motor_spec(preset.name, simulate_ric=True, repo_root=self.repo_root)
+        rocket = self.ensure_working_rocket(
+            catalog_state.selected_rocket_id,
+            catalog_state.selected_motor_id,
+        )
+        self.working_rocket_spec = recalculate_rocket_structure(
+            rocket.model_copy(update={"motor": motor_spec})
+        )
+        self.is_dirty = True
+        return preset
+
+    def apply_motor_casing_update(
+        self,
+        *,
+        selected_rocket_id: str,
+        selected_motor_id: str | None,
+        new_length_m: float | None = None,
+        mode: CasingScalingMode | None = None,
+        material_density_kg_m3: float | None = None,
+        motor_position_m: float | None = None,
+        grain_separation_m: float | None = None,
+        internal_clearance_m: float | None = None,
+        wall_thickness_m: float | None = None,
+        fixed_hardware_mass_kg: float | None = None,
+    ) -> tuple[CasingResizeResult, bool]:
+        """Resize motor casing and return (resize_result, rocket_changed)."""
+        rocket = self.ensure_working_rocket(selected_rocket_id, selected_motor_id)
+        resolved_mode = self.casing_scaling_mode if mode is None else mode
+        resolved_density = (
+            self.casing_density_kg_m3
+            if material_density_kg_m3 is None
+            else float(material_density_kg_m3)
+        )
+        resolved_length = (
+            rocket.motor.casing.length_m if new_length_m is None else float(new_length_m)
+        )
+        updated_rocket, resize_result = update_rocket_motor_casing_length(
+            rocket,
+            resolved_length,
+            mode=resolved_mode,
+            material_density_kg_m3=resolved_density,
+            motor_position_m=motor_position_m,
+            grain_separation_m=grain_separation_m,
+            internal_clearance_m=internal_clearance_m,
+            wall_thickness_m=wall_thickness_m,
+            fixed_hardware_mass_kg=fixed_hardware_mass_kg,
+        )
+        self.casing_scaling_mode = resolved_mode
+        self.casing_density_kg_m3 = resolved_density
+        self.last_casing_resize_result = resize_result
+        if updated_rocket is rocket:
+            return resize_result, False
+        self.working_rocket_spec = updated_rocket
+        self.is_dirty = True
+        return resize_result, True
+
+    def fixed_hardware_mass_kg(
+        self,
+        selected_rocket_id: str,
+        selected_motor_id: str | None,
+    ) -> float:
+        """Return closures/nozzle mass implied by the active motor dry mass."""
+        casing = self.ensure_working_rocket(selected_rocket_id, selected_motor_id).motor.casing
+        return estimate_motor_casing_fixed_hardware_mass_kg(
+            casing,
+            material_density_kg_m3=self.casing_density_kg_m3,
+        )
+
+    def auto_size_motor_casing_wall(
+        self,
+        target_safety_factor: float | None,
+        *,
+        selected_rocket_id: str,
+        selected_motor_id: str | None,
+    ) -> RocketSpec:
+        """Auto-size casing wall to the thinnest wall meeting target FS at peak P0."""
+        target = (
+            self.casing_target_safety_factor
+            if target_safety_factor is None
+            else float(target_safety_factor)
+        )
+        if target < DEFAULT_MIN_CASE_SAFETY_FACTOR:
+            raise ValueError(
+                f"FS alvo ({target:.2f}) deve ser >= FS mínimo do domínio "
+                f"({DEFAULT_MIN_CASE_SAFETY_FACTOR:.2f}) para o motor check aprovar a carcaça."
+            )
+        updated_rocket = auto_size_rocket_motor_casing(
+            self.ensure_working_rocket(selected_rocket_id, selected_motor_id),
+            target,
+            repo_root=Path(self.repo_root) if self.repo_root is not None else None,
+        )
+        self.casing_target_safety_factor = target
+        self.working_rocket_spec = updated_rocket
+        self.is_dirty = True
+        return updated_rocket
+
+    def restore_motor_casing_from_preset(
+        self,
+        *,
+        catalog_state: CatalogState,
+    ) -> RocketSpec:
+        """Restore motor casing, grain separation, and motor position from catalog presets."""
+        rocket = self.ensure_working_rocket(
+            catalog_state.selected_rocket_id,
+            catalog_state.selected_motor_id,
+        )
+        motor_id = catalog_state.selected_motor_id or rocket.motor.name
+        preset_motor = load_motor_spec(motor_id, repo_root=self.repo_root)
+        motor_pos_m = rocket.motor_position_m
+        if (
+            catalog_state.catalog
+            and catalog_state.selected_rocket_id in catalog_state.catalog.rocket_presets
+        ):
+            rocket_preset = load_rocket_preset(
+                catalog_state.selected_rocket_id, repo_root=self.repo_root
+            )
+            motor_pos_m = rocket_preset.motor_position_m
+        restored_motor = rocket.motor.model_copy(
+            update={
+                "casing": preset_motor.casing,
+                "grain_separation_m": preset_motor.grain_separation_m,
+            }
+        )
+        updated_rocket = recalculate_rocket_structure(
+            rocket.model_copy(
+                update={
+                    "motor": restored_motor,
+                    "motor_position_m": motor_pos_m,
+                }
+            )
+        )
+        self.working_rocket_spec = updated_rocket
+        self.is_dirty = True
+        return updated_rocket
+
+    def import_rasaero_csv(
+        self,
+        csv_content: str,
+        filename: str = "rasaero.csv",
+        *,
+        alpha_deg: float = 0.0,
+        selected_rocket_id: str,
+        selected_motor_id: str | None,
+    ) -> RocketSpec:
+        """Install a RASAero II CSV as the session Cd source and remember it for alpha swaps."""
+        updated = import_rasaero_drag_csv(
+            self.ensure_working_rocket(selected_rocket_id, selected_motor_id),
+            csv_content,
+            filename,
+            alpha_deg,
+        )
+        self.rasaero_csv_content = csv_content
+        self.rasaero_csv_filename = filename
+        self.rasaero_alpha_deg = alpha_deg
+        self.rasaero_alpha_options = list_rasaero_csv_angles(csv_content, filename)
+        self.rasaero_mach_range = (
+            updated.power_off_drag.points[0][0],
+            updated.power_off_drag.points[-1][0],
+        )
+        return self.update_working_rocket(updated)
+
+    def set_rasaero_alpha(
+        self,
+        alpha_deg: float,
+        *,
+        selected_rocket_id: str,
+        selected_motor_id: str | None,
+    ) -> RocketSpec:
+        """Re-import the session RASAero II CSV at another angle of attack."""
+        if self.rasaero_csv_content is None:
+            raise ValueError("Nenhum CSV do RASAero II importado nesta sessão.")
+        return self.import_rasaero_csv(
+            self.rasaero_csv_content,
+            self.rasaero_csv_filename,
+            alpha_deg=alpha_deg,
+            selected_rocket_id=selected_rocket_id,
+            selected_motor_id=selected_motor_id,
+        )
+
+    def set_working_drag_source(
+        self,
+        drag_source: DragSource,
+        *,
+        catalog_state: CatalogState,
+    ) -> RocketSpec:
+        """Switch active Cd source, materializing whichever curves that source needs."""
+        if drag_source == "rasaero_csv":
+            if self.rasaero_csv_content is None:
+                raise ValueError(
+                    "Importe um CSV do RASAero II antes de selecionar esta fonte."
+                )
+            return self.import_rasaero_csv(
+                self.rasaero_csv_content,
+                self.rasaero_csv_filename,
+                alpha_deg=self.rasaero_alpha_deg,
+                selected_rocket_id=catalog_state.selected_rocket_id,
+                selected_motor_id=catalog_state.selected_motor_id,
+            )
+        rocket = self.ensure_working_rocket(
+            catalog_state.selected_rocket_id,
+            catalog_state.selected_motor_id,
+        )
+        if drag_source == "ork_sim":
+            table = catalog_state.preset_ork_drag_table()
+            if table is None:
+                raise ValueError(
+                    "Este foguete não tem curva de arrasto extraída de <flightdata> (.ork)."
+                )
+            power_off_drag, power_on_drag = table.to_specs()
+            updated = rocket.model_copy(
+                update={"power_off_drag": power_off_drag, "power_on_drag": power_on_drag}
+            )
+        elif drag_source == "legacy_csv":
+            preset = load_rocket_preset(
+                catalog_state.selected_rocket_id, repo_root=self.repo_root
+            )
+            updated = rocket.model_copy(
+                update={
+                    "power_off_drag": load_drag_curve_asset(
+                        preset.power_off_drag_asset, repo_root=self.repo_root
+                    ),
+                    "power_on_drag": load_drag_curve_asset(
+                        preset.power_on_drag_asset, repo_root=self.repo_root
+                    ),
+                }
+            )
+        else:
+            updated = rocket
+        updated = updated.model_copy(update={"drag_source": drag_source})
+        if drag_source == "analytical":
+            updated = with_analytical_drag(updated)
+        return self.update_working_rocket(updated)
+
+    def set_working_surface_finish(
+        self,
+        finish: SurfaceFinish,
+        *,
+        selected_rocket_id: str,
+        selected_motor_id: str | None,
+    ) -> RocketSpec:
+        """Change surface roughness and refresh analytical drag immediately."""
+        rocket = self.ensure_working_rocket(selected_rocket_id, selected_motor_id).model_copy(
+            update={"surface_finish": finish}
+        )
+        if rocket.drag_source == "analytical":
+            rocket = with_analytical_drag(rocket)
+        return self.update_working_rocket(rocket)
+
+    def preview_ork(
+        self,
+        source: bytes | str,
+        *,
+        base_motor_id: str,
+        power_off_drag_asset: str,
+        power_on_drag_asset: str,
+    ) -> OrkImportSummary:
+        """Parse and cache an OpenRocket .ork preview summary in editor state."""
+        summary = preview_ork_import(
+            source,
+            base_motor_id=base_motor_id,
+            power_off_drag_asset=power_off_drag_asset,
+            power_on_drag_asset=power_on_drag_asset,
+            repo_root=self.repo_root,
+        )
+        self.ork_preview_summary = summary
+        return summary
+
+    def import_ork(
+        self,
+        source: bytes | str,
+        *,
+        rocket_id: str,
+        base_motor_id: str,
+        power_off_drag_asset: str,
+        power_on_drag_asset: str,
+        rocket_name: str | None = None,
+        overwrite: bool = False,
+    ) -> OrkImportSummary:
+        """Import and persist an OpenRocket .ork file via hefesto.services."""
+        summary = import_and_save_ork_rocket(
+            source,
+            rocket_id=rocket_id,
+            base_motor_id=base_motor_id,
+            power_off_drag_asset=power_off_drag_asset,
+            power_on_drag_asset=power_on_drag_asset,
+            rocket_name=rocket_name,
+            overwrite=overwrite,
+            repo_root=self.repo_root,
+        )
+        self.ork_preview_summary = summary
+        return summary
+
+    def sync_from_simulation_config(self, config: SimulationConfig) -> None:
+        """Mirror scalar UI fields from an externally supplied SimulationConfig."""
+        self.launch_config = config.mission.launch
+        self.mass_mode = config.mass_mode
+        self.fin_geometry_mode = config.fin_geometry_mode
+        self.drag_factor = config.drag_factor
+        self.thrust_factor = config.thrust_factor
+        self.dry_mass_override_kg = config.mission.rocket.dry_mass_override_kg
+        self.motor_overrides = config.motor_overrides
+        self.output_selection = config.output_selection
+
+
+__all__ = ["RocketEditorState"]

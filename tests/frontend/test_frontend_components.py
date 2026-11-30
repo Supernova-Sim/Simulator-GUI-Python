@@ -731,6 +731,9 @@ def test_execution_audit_panel_and_assets_database_subtabs_render(tmp_path: Path
         ]
         assert any("nozzle.throat" in text for text in labels)
         assert any("UI Audit Mass" in text for text in labels)
+        assert any("CG sem Combustível:" in text for text in labels)
+        assert any("Estabilidade sem Combustível:" in text for text in labels)
+        assert any("Estabilidade com Motor:" in text for text in labels)
     audit_client.delete()
 
     assets_db_page = page("/smoke-assets-db")

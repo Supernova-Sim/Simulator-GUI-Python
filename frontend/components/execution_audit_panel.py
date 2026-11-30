@@ -115,6 +115,29 @@ def render_execution_audit_panel(report: ExecutionAuditReport | None) -> None:
                     if ms.peak_chamber_pressure_pa is not None:
                         ui.label(f"Pressão Pico: {ms.peak_chamber_pressure_pa / 1e6:.2f} MPa")
 
+            if (
+                report.dry_center_of_mass_m is not None
+                or report.dry_static_margin_calibers is not None
+                or report.loaded_static_margin_calibers is not None
+            ):
+                ui.separator().classes("my-2")
+                ui.label("CG e Estabilidade do Foguete:").classes(
+                    "text-xs font-semibold text-slate-700 mb-1"
+                )
+                with ui.grid(columns=2).classes("w-full gap-1 text-xs text-slate-700"):
+                    if report.dry_center_of_mass_m is not None:
+                        ui.label(f"CG sem Combustível: {report.dry_center_of_mass_m:.4f} m")
+                    if report.dry_static_margin_calibers is not None:
+                        ui.label(
+                            f"Estabilidade sem Combustível: "
+                            f"{report.dry_static_margin_calibers:.2f} cal"
+                        )
+                    if report.loaded_static_margin_calibers is not None:
+                        ui.label(
+                            f"Estabilidade com Motor: "
+                            f"{report.loaded_static_margin_calibers:.2f} cal"
+                        )
+
             if report.effective_grains:
                 ui.separator().classes("my-2")
                 ui.label(f"Grãos Efetivos ({len(report.effective_grains)}):").classes(

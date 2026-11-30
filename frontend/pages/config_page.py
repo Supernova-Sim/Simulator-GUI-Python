@@ -16,7 +16,7 @@ from frontend.components import (
     render_metric_selector,
     render_motor_overrides_editor,
 )
-from frontend.state import AppState
+from frontend.state import AppState, StateTopic
 from hefesto.domain import (
     FIN_MATERIAL_SHEAR_MODULUS_PA,
     AssetCategory,
@@ -26,7 +26,6 @@ from hefesto.domain import (
     FinGeometryMode,
     GeometryValidationError,
     NoseConeKind,
-    OrkImportSummary,
     ParachuteSpec,
     PointMassComponent,
     SafetyCriterion,
@@ -39,9 +38,7 @@ from hefesto.services import (
     DEFAULT_MIN_CASE_SAFETY_FACTOR,
     DEFAULT_MOTOR_ID,
     SimulationServiceError,
-    import_and_save_ork_rocket,
     list_ork_assets,
-    preview_ork_import,
     preview_rocket_drag_curves,
     recalculate_rocket_structure,
     summarize_rocket_structure,
@@ -1010,7 +1007,7 @@ def render_config_page(state: AppState) -> ui.column:
 
         def _on_chart_range_change(max_mach: float) -> None:
             state.drag_chart_max_mach = max_mach
-            state.notify()
+            state.notify(StateTopic.EDITOR)
 
         render_aerodynamics_panel(
             AerodynamicsView(
@@ -1034,7 +1031,6 @@ def render_config_page(state: AppState) -> ui.column:
 
     with root:
         uploaded_ork: dict[str, bytes | str | None] = {"bytes": None, "filename": None}
-        ork_preview_state: dict[str, OrkImportSummary | None] = {"summary": None}
 
         ork_dialog = ui.dialog()
         with ork_dialog, ui.card().classes("w-full max-w-3xl p-5 gap-3"):
@@ -1118,7 +1114,7 @@ def render_config_page(state: AppState) -> ui.column:
 
             @ui.refreshable
             def render_ork_preview() -> None:
-                summary = ork_preview_state["summary"]
+                summary = state.editor_state.ork_preview_summary
                 if summary is None:
                     return
                 spec = summary.rocket_spec
@@ -1167,14 +1163,12 @@ def render_config_page(state: AppState) -> ui.column:
             def _analyze_ork() -> None:
                 try:
                     source = _resolve_ork_source()
-                    summary = preview_ork_import(
+                    summary = state.editor_state.preview_ork(
                         source,
                         base_motor_id=str(ork_motor_sel.value or motor_choices[0]),
                         power_off_drag_asset=str(ork_drag_off_sel.value or default_off),
                         power_on_drag_asset=str(ork_drag_on_sel.value or default_on),
-                        repo_root=state.repo_root,
                     )
-                    ork_preview_state["summary"] = summary
                     if not (ork_id_in.value or "").strip():
                         slug_guess = (
                             summary.rocket_spec.name.lower()
@@ -1190,7 +1184,7 @@ def render_config_page(state: AppState) -> ui.column:
             def _export_ork() -> None:
                 try:
                     source = _resolve_ork_source()
-                    summary = import_and_save_ork_rocket(
+                    summary = state.editor_state.import_ork(
                         source,
                         rocket_id=(ork_id_in.value or "").strip(),
                         base_motor_id=str(ork_motor_sel.value or motor_choices[0]),
@@ -1198,7 +1192,6 @@ def render_config_page(state: AppState) -> ui.column:
                         power_on_drag_asset=str(ork_drag_on_sel.value or default_on),
                         rocket_name=(ork_name_in.value or "").strip() or None,
                         overwrite=bool(ork_overwrite_switch.value),
-                        repo_root=state.repo_root,
                     )
                     state.refresh_catalog()
                     if summary.rocket_id is not None:
@@ -1453,7 +1446,11 @@ def render_config_page(state: AppState) -> ui.column:
         render_structure_summary_card.refresh()
         render_aerodynamics_section.refresh()
 
-    unsub = state.subscribe(_refresh_summary)
+    unsub = state.subscribe(
+        _refresh_summary,
+        topics={StateTopic.EDITOR},
+        is_alive=lambda: not root.is_deleted,
+    )
     _attach_client_cleanup(unsub)
     return root
 

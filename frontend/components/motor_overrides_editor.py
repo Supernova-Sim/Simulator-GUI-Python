@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 from nicegui import context, ui
 from pydantic import ValidationError
 
+from frontend.state.topics import StateTopic
 from hefesto.domain import MotorOverride, MotorOverrideOption
 
 if TYPE_CHECKING:
@@ -221,7 +222,11 @@ def render_motor_overrides_editor(
     with container:
         _render_body()
 
-    unsubscribe = state.subscribe(_on_state_change)
+    unsubscribe = state.subscribe(
+        _on_state_change,
+        topics={StateTopic.EDITOR, StateTopic.CATALOG},
+        is_alive=lambda: not container.is_deleted,
+    )
     try:
         context.client.on_delete(unsubscribe)
     except RuntimeError:

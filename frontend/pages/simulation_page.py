@@ -24,7 +24,7 @@ from frontend.components import (
     render_simulation_metrics_summary,
     render_telemetry_tabs,
 )
-from frontend.state import AppState
+from frontend.state import AppState, StateTopic
 from hefesto.domain import (
     BallisticsResult,
     FinGeometryMode,
@@ -130,27 +130,30 @@ def build_simulation_error_state(
 
 async def execute_simulation_async(state: AppState) -> SimulationResult | None:
     """Compose SimulationConfig and execute run_deterministic via nicegui.run.cpu_bound."""
-    state.is_running = True
-    state.clear_error()
-    state.status_message = "Executando simulação 6-DOF em processo isolado..."
-    state.notify()
+    token = state.run_state.begin_run(
+        status_message="Executando simulação 6-DOF em processo isolado..."
+    )
+    state.notify(StateTopic.SIMULATION)
 
     try:
         target_config = state.compose_config()
         signature = state.simulation_signature()
         result = await run.cpu_bound(run_deterministic, target_config, state.repo_root)
-        if state.simulation_signature() != signature:
-            state.status_message = (
-                "Configuração alterada durante a simulação; resultado antigo descartado."
-            )
+        committed = state.run_state.commit_simulation_result(
+            result,
+            config=target_config,
+            expected_signature=signature,
+            current_signature=state.simulation_signature(),
+            token=token,
+        )
+        if not committed:
             ui.notify(
                 "A configuração mudou durante a execução: o resultado foi descartado. "
                 "Execute novamente.",
                 type="warning",
             )
             return None
-        state.simulation_config = target_config
-        state.apply_simulation_result(result)
+        state.notify(StateTopic.SIMULATION)
         if state.auto_save_runs:
             state.save_current_run()
         return result
@@ -163,28 +166,27 @@ async def execute_simulation_async(state: AppState) -> SimulationResult | None:
         run.SubprocessException,
     ) as exc:
         stage, message, alerts = build_simulation_error_state(exc)
-        state.last_error_stage = stage
-        state.last_error = message
-        state.last_alerts = alerts
-        state.status_message = f"Erro ({stage}): {message}"
+        state.run_state.set_error(message, stage=stage, alerts=alerts)
         return None
     finally:
-        state.is_running = False
-        state.notify()
+        state.run_state.finish_run()
+        state.notify(StateTopic.SIMULATION)
 
 
 async def execute_motor_check_async(
     state: AppState,
 ) -> tuple[BallisticsResult, SafetyReport] | None:
     """Execute OpenMotor ballistics and 5-criteria safety check via nicegui.run.cpu_bound."""
-    state.is_running = True
-    state.clear_error()
-    state.status_message = "Executando balística interna do motor..."
-    state.notify()
+    token = state.run_state.begin_run(
+        status_message="Executando balística interna do motor..."
+    )
+    state.notify(StateTopic.SIMULATION)
 
     rocket = state.ensure_working_rocket()
     motor_id = rocket.motor.name or state.selected_motor_id or DEFAULT_MOTOR_ID
-    check_signature = (motor_id, state.motor_overrides, state.selected_limits_id, rocket)
+    check_signature = state.run_state.motor_check_signature(
+        motor_id, state.catalog_state, state.editor_state
+    )
     try:
         ballistics, safety = await run.cpu_bound(
             run_ballistics_check,
@@ -194,26 +196,21 @@ async def execute_motor_check_async(
             casing=rocket.motor.casing,
             repo_root=state.repo_root,
         )
-        if (
-            motor_id,
-            state.motor_overrides,
-            state.selected_limits_id,
-            state.working_rocket_spec,
-        ) != check_signature:
-            state.status_message = (
-                "Configuração alterada durante o motor check; resultado antigo descartado."
-            )
+        committed = state.run_state.commit_motor_check_result(
+            ballistics,
+            safety,
+            expected_signature=check_signature,
+            current_signature=state.run_state.motor_check_signature(
+                motor_id, state.catalog_state, state.editor_state
+            ),
+            token=token,
+        )
+        if not committed:
             ui.notify(
                 "A configuração mudou durante o motor check: o resultado foi descartado.",
                 type="warning",
             )
             return None
-        state.ballistics_preview = ballistics
-        state.safety_preview = safety
-        state.status_message = (
-            f"Balística concluída para '{ballistics.motor_name}': "
-            f"empuxo máx. {ballistics.max_thrust_n:.1f} N"
-        )
         return ballistics, safety
     except (
         GeometryValidationError,
@@ -224,14 +221,11 @@ async def execute_motor_check_async(
         run.SubprocessException,
     ) as exc:
         stage, message, alerts = build_simulation_error_state(exc)
-        state.last_error_stage = stage
-        state.last_error = message
-        state.last_alerts = alerts
-        state.status_message = f"Erro ({stage}): {message}"
+        state.run_state.set_error(message, stage=stage, alerts=alerts)
         return None
     finally:
-        state.is_running = False
-        state.notify()
+        state.run_state.finish_run()
+        state.notify(StateTopic.SIMULATION)
 
 
 def _attach_client_cleanup(unsubscribe: Callable[[], None]) -> None:
@@ -299,9 +293,13 @@ def render_simulation_page(state: AppState) -> ui.column:
 
         render_safety_panel(state.safety_preview)
         flight_safety_report = (
-            evaluate_simulation_flight_safety(state.current_result)
-            if state.current_result is not None
-            else None
+            state.last_flight_safety
+            if state.last_flight_safety is not None
+            else (
+                evaluate_simulation_flight_safety(state.current_result)
+                if state.current_result is not None
+                else None
+            )
         )
         render_flight_safety_panel(flight_safety_report)
 
@@ -636,7 +634,7 @@ def render_simulation_page(state: AppState) -> ui.column:
                     state.mass_mode = mode
                     mass_override_input.set_visibility(mode == "measured")
                     state.invalidate_simulation_results(clear_ballistics=True)
-                    state.notify()
+                    state.notify(StateTopic.EDITOR, StateTopic.SIMULATION)
 
                 mass_mode_select = ui.select(
                     options=_MASS_MODE_OPTIONS,
@@ -649,7 +647,7 @@ def render_simulation_page(state: AppState) -> ui.column:
                     mode: FinGeometryMode = "trapezoidal" if val == "trapezoidal" else "freeform"
                     state.fin_geometry_mode = mode
                     state.invalidate_simulation_results(clear_ballistics=True)
-                    state.notify()
+                    state.notify(StateTopic.EDITOR, StateTopic.SIMULATION)
 
                 fin_mode_select = ui.select(
                     options=_FIN_MODE_OPTIONS,
@@ -809,7 +807,11 @@ def render_simulation_page(state: AppState) -> ui.column:
     save_snapshot_btn.on_click(_on_save_snapshot)
     _sync_buttons()
 
-    unsub = state.subscribe(_sync_controls)
+    unsub = state.subscribe(
+        _sync_controls,
+        topics={StateTopic.SIMULATION, StateTopic.CATALOG},
+        is_alive=lambda: not root.is_deleted,
+    )
     _attach_client_cleanup(unsub)
     return root
 
@@ -907,7 +909,7 @@ def _update_launch(
             control.value = getattr(previous_config, rollback_field)
         return
     state.invalidate_simulation_results(clear_ballistics=True)
-    state.notify()
+    state.notify(StateTopic.EDITOR, StateTopic.SIMULATION)
 
 
 def _set_positive_factor(
@@ -931,7 +933,7 @@ def _set_positive_factor(
         return
     setattr(state, attr_name, numeric)
     state.invalidate_simulation_results(clear_ballistics=True)
-    state.notify()
+    state.notify(StateTopic.EDITOR, StateTopic.SIMULATION)
 
 
 __all__ = [
