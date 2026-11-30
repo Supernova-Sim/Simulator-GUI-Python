@@ -17,6 +17,7 @@ from hefesto.domain import (
     PointMassComponent,
     RocketComponent,
     RocketSpec,
+    TraceCollector,
     TubeComponent,
     validate_nose_cone_shell_thickness,
 )
@@ -307,6 +308,8 @@ def aggregate_structure(
     components: Sequence[ComponentMassProperties],
     nose_cone: ComponentMassProperties | None = None,
     fins: ComponentMassProperties | None = None,
+    *,
+    trace: TraceCollector | None = None,
 ) -> StructureSummary:
     """Aggregate component mass properties with Steiner theorem into RocketPy inertia."""
     items = list(components)
@@ -319,8 +322,23 @@ def aggregate_structure(
 
     contributions = [item.to_inertia_contribution() for item in items]
     dry_mass_kg = sum(item.mass_kg for item in items)
-    center_of_mass_m = compute_center_of_mass_m(contributions)
-    inertia_kg_m2 = compute_steiner_inertia_kg_m2(contributions, reference_cg_m=center_of_mass_m)
+    if trace is not None:
+        trace.record_step(
+            step_id="structure.dry_mass",
+            label="Massa Seca Estrutural",
+            symbol="m_dry",
+            formula="m_dry = Σ(m_i)",
+            substituted=f"Σ({len(items)} componentes) = {dry_mass_kg:.4f} kg",
+            value=dry_mass_kg,
+            unit="kg",
+            status="ok",
+            source_ref="physics/structure.py::aggregate_structure",
+            stage_id="structure_inertia",
+        )
+    center_of_mass_m = compute_center_of_mass_m(contributions, trace=trace)
+    inertia_kg_m2 = compute_steiner_inertia_kg_m2(
+        contributions, reference_cg_m=center_of_mass_m, trace=trace
+    )
     return StructureSummary(
         dry_mass_kg=dry_mass_kg,
         center_of_mass_m=center_of_mass_m,
@@ -341,17 +359,73 @@ def derive_dry_mass(rocket: RocketSpec) -> float:
 def derive_rocket_structure(
     rocket: RocketSpec,
     nose_cone: ComponentMassProperties | None = None,
+    *,
+    trace: TraceCollector | None = None,
 ) -> StructureSummary:
     """Derive structural dry mass, CG, and Steiner inertia for a RocketSpec assembly."""
-    derived_components = [
-        derive_component_properties(component, rocket.radius_m)
-        for component in rocket.components
-    ]
+    derived_components: list[ComponentMassProperties] = []
+    for idx, component in enumerate(rocket.components):
+        props = derive_component_properties(component, rocket.radius_m)
+        derived_components.append(props)
+        if trace is not None:
+            comp_id = "fin_set" if isinstance(component, FinComponent) else f"component:{idx}"
+            if isinstance(component, TubeComponent):
+                formula = (
+                    "m = m_override"
+                    if component.mass_override_kg is not None
+                    else "m = ρ · π · (R_o² - R_i²) · L"
+                )
+                substituted = (
+                    f"override={component.mass_override_kg:.4f} kg (x={props.cg_m:.3f} m)"
+                    if component.mass_override_kg is not None
+                    else (
+                        f"ρ={component.density_kg_m3:.0f} · π·({component.outer_radius_m:.4f}² - "
+                        f"{component.inner_radius_m:.4f}²)·{component.length_m:.3f} = "
+                        f"{props.mass_kg:.4f} kg (x={props.cg_m:.3f} m)"
+                    )
+                )
+            elif isinstance(component, FinComponent):
+                formula = "m = N · ρ · A_fin · t"
+                substituted = (
+                    f"N={component.count}, ρ={component.density_kg_m3:.0f}, "
+                    f"t={component.thickness_m * 1000.0:.2f} mm → {props.mass_kg:.4f} kg "
+                    f"(x={props.cg_m:.3f} m)"
+                )
+            else:
+                formula = "m = m_pontual"
+                substituted = f"{props.mass_kg:.4f} kg em x={props.cg_m:.3f} m"
+            trace.record_step(
+                step_id=f"structure.component.{idx}",
+                label=f"Massa: {props.name}",
+                symbol=f"m_{idx}",
+                formula=formula,
+                substituted=substituted,
+                value=props.mass_kg,
+                unit="kg",
+                status="ok",
+                source_ref="physics/structure.py::derive_rocket_structure",
+                component_id=comp_id,
+                stage_id="structure_inertia",
+            )
     # Imported nose shell lives on the nose spec so it is counted exactly once.
     shell = nose_cone
     if shell is None and rocket.nose_cone.shell is not None:
         shell = derive_point_mass_properties(rocket.nose_cone.shell)
-    return aggregate_structure(derived_components, nose_cone=shell)
+    if trace is not None and shell is not None:
+        trace.record_step(
+            step_id="structure.nose_shell",
+            label=f"Massa: {shell.name}",
+            symbol="m_nose",
+            formula="m_nose = m_shell",
+            substituted=f"{shell.mass_kg:.4f} kg em x={shell.cg_m:.3f} m",
+            value=shell.mass_kg,
+            unit="kg",
+            status="ok",
+            source_ref="physics/structure.py::derive_rocket_structure",
+            component_id="nose_cone",
+            stage_id="structure_inertia",
+        )
+    return aggregate_structure(derived_components, nose_cone=shell, trace=trace)
 
 
 def compute_grain_stack_cg_m(

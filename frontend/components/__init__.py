@@ -26,6 +26,13 @@ from frontend.components.air_brakes_panel import (
     parse_scheduled_points,
     render_air_brakes_panel,
 )
+from frontend.components.debug_inspector import (
+    find_trace_step,
+    format_trace_value,
+    render_debug_drawer,
+    render_debug_inspector_panel,
+    resolve_active_calculation_trace,
+)
 from frontend.components.execution_audit_panel import render_execution_audit_panel
 from frontend.components.flight_safety_panel import (
     FlightSafetyRowView,
@@ -130,9 +137,11 @@ __all__ = [
     "default_air_brake_control",
     "default_strategy_for_kind",
     "find_selected_blueprint_shape",
+    "find_trace_step",
     "format_override_label",
     "format_override_option_label",
     "format_scheduled_points",
+    "format_trace_value",
     "import_air_brakes_csv_into_state",
     "parse_override_value",
     "parse_scheduled_points",
@@ -142,6 +151,8 @@ __all__ = [
     "render_air_brakes_panel",
     "render_alerts_banner",
     "render_ballistics_metrics_cards",
+    "render_debug_drawer",
+    "render_debug_inspector_panel",
     "render_execution_audit_panel",
     "render_flight_metrics_cards",
     "render_flight_safety_panel",
@@ -158,4 +169,5 @@ __all__ = [
     "render_stability_chart",
     "render_telemetry_tabs",
     "render_trajectory_3d_chart",
+    "resolve_active_calculation_trace",
 ]

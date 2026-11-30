@@ -36,6 +36,7 @@ from hefesto.physics.air_brakes import (
     predict_ballistic_apogee_agl_m,
     step_air_brake_actuator,
 )
+from hefesto.physics.blueprint import build_rocket_blueprint_geometry
 from hefesto.physics.constants import (
     ALUMINUM_DENSITY_KG_M3,
     COMPOSITE_DENSITY_KG_M3,
@@ -59,11 +60,14 @@ from hefesto.physics.constants import (
     ROCKET_COORDINATE_SYSTEM,
     STANDARD_GRAVITY_M_S2,
 )
+from hefesto.physics.flight_sampling import (
+    flight_time_bounds,
+    sample_flight_state_at_time,
+)
 from hefesto.physics.geometry import (
     EffectiveGrainGeometry,
     PolygonProperties,
     RasaeroFinGeometry,
-    build_rocket_blueprint_geometry,
     compute_grain_stack_length,
     compute_polygon_properties,
     derive_effective_grain_geometry,
@@ -212,6 +216,7 @@ __all__ = [
     "evaluate_scheduled_deployment",
     "fin_set_inertia_kg_m2",
     "fin_to_rasaero",
+    "flight_time_bounds",
     "hollow_cylinder_inertia_kg_m2",
     "hollow_cylinder_volume_m3",
     "interpolate_air_brake_base_cd",
@@ -222,6 +227,7 @@ __all__ = [
     "prepare_solid_motor",
     "recalculate_casing_dry_properties",
     "resize_motor_casing",
+    "sample_flight_state_at_time",
     "step_air_brake_actuator",
     "summarize_thrust_curve",
     "trapezoidal_fin_points_m",

@@ -18,6 +18,7 @@ from hefesto.domain.mission import AssetEntry, SimulationConfig
 from hefesto.domain.motor import GrainSpec, MotorCasingSpec, MotorOverride, NozzleSpec
 from hefesto.domain.rocket import FinGeometryMode, MassMode
 from hefesto.domain.safety import SafetyLimits, SafetyReport
+from hefesto.domain.trace import CalculationTrace
 
 
 def _validate_optional_series(
@@ -270,6 +271,7 @@ class SimulationResult(BaseModel):
     ballistics: BallisticsResult | None = None
     safety: SafetyReport | None = None
     executed_config: SimulationConfig | None = None
+    calculation_trace: CalculationTrace | None = None
 
     @field_validator("run_id", "mission_name", "motor_name")
     @classmethod

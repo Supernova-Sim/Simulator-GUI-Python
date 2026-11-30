@@ -111,6 +111,38 @@ def test_motor_coordinate_conversion_shifts_grains_and_loaded_cg_aft() -> None:
     assert cg_loaded_shift > cg_loaded_base
 
 
+def test_blueprint_cg_dry_matches_structure_within_1e_12() -> None:
+    rocket = load_rocket_spec("hefesto_v1")
+    expected_cg_dry = derive_rocket_structure(rocket).center_of_mass_m
+    geom = build_rocket_blueprint_geometry(rocket, motor=rocket.motor)
+    cg_dry = next(m.x_axial_m for m in geom.markers if m.kind == "cg_dry")
+    assert cg_dry == pytest.approx(expected_cg_dry, abs=1e-12)
+
+
+def test_blueprint_air_brake_deployment_scales_blade_radial_projection() -> None:
+    rocket = load_rocket_spec("hefesto_v1").model_copy(
+        update={"air_brakes": AirBrakeHardwareSpec(name="TestAB", reference_area_m2=0.012)}
+    )
+    max_ys: list[float] = []
+    for deploy in (0.0, 0.5, 1.0):
+        geom = build_rocket_blueprint_geometry(
+            rocket,
+            motor=rocket.motor,
+            air_brake_deployment=deploy,
+        )
+        ab_shapes = [s for s in geom.shapes if s.component_kind == "air_brake"]
+        assert len(ab_shapes) == 2
+        max_ys.append(max(abs(y) for s in ab_shapes for _, y in s.points_m))
+
+    assert max_ys[0] < max_ys[1] < max_ys[2]
+    assert max_ys[0] > rocket.radius_m
+    assert math.isclose(
+        max_ys[1] - max_ys[0],
+        0.5 * (max_ys[2] - max_ys[0]),
+        rel_tol=1e-9,
+    )
+
+
 def test_air_brake_shape_included_only_when_installed_and_no_motor_omits_loaded_cg() -> None:
     rocket_plain = load_rocket_spec("hefesto_v1")
     geom_plain = build_rocket_blueprint_geometry(rocket_plain, motor=None)

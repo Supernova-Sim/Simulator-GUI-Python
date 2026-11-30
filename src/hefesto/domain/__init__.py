@@ -126,6 +126,18 @@ from hefesto.domain.safety import (
     SafetyLimits,
     SafetyReport,
 )
+from hefesto.domain.trace import (
+    CalculationTrace,
+    FlightInstantSnapshot,
+    TraceCollector,
+    TraceMode,
+    TraceStage,
+    TraceStageId,
+    TraceStatus,
+    TraceStep,
+    WatchpointAlert,
+    WatchpointSeverity,
+)
 
 __all__ = [
     "AirBrakeActuatorSpec",
@@ -149,6 +161,7 @@ __all__ = [
     "BlueprintMarker",
     "BlueprintMarkerKind",
     "BlueprintPolygon",
+    "CalculationTrace",
     "CasingResizeResult",
     "CasingScalingMode",
     "CatalogDatabaseInspection",
@@ -164,6 +177,7 @@ __all__ = [
     "FinComponent",
     "FinGeometryMode",
     "FinSetSpec",
+    "FlightInstantSnapshot",
     "FlightResult",
     "FlightSafetyCheck",
     "FlightSafetyLimits",
@@ -222,7 +236,15 @@ __all__ = [
     "SimulationResult",
     "SurfaceFinish",
     "TargetApogeeStrategy",
+    "TraceCollector",
+    "TraceMode",
+    "TraceStage",
+    "TraceStageId",
+    "TraceStatus",
+    "TraceStep",
     "TubeComponent",
+    "WatchpointAlert",
+    "WatchpointSeverity",
     "validate_air_brake_drag_table",
     "validate_nose_cone_shell_thickness",
 ]

@@ -124,7 +124,12 @@ async def execute_simulation_async(state: AppState) -> SimulationResult | None:
     try:
         target_config = state.compose_config()
         signature = state.simulation_signature()
-        result = await run.cpu_bound(run_deterministic, target_config, state.repo_root)
+        result = await run.cpu_bound(
+            run_deterministic,
+            target_config,
+            state.repo_root,
+            capture_trace=state.run_state.capture_trace_enabled,
+        )
         committed = state.run_state.commit_simulation_result(
             result,
             config=target_config,

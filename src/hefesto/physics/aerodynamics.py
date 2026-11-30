@@ -28,6 +28,7 @@ from hefesto.domain import (
     FinComponent,
     NoseConeKind,
     RocketSpec,
+    TraceCollector,
     TubeComponent,
 )
 from hefesto.physics.constants import DEFAULT_FIN_THICKNESS_M, GEOMETRY_TOLERANCE_M
@@ -359,6 +360,8 @@ def plume_relief_fraction(rocket: RocketSpec) -> float:
 def compute_analytical_drag_curves(
     rocket: RocketSpec,
     mach_grid: Sequence[float] | None = None,
+    *,
+    trace: TraceCollector | None = None,
 ) -> DragCurveTable:
     """Build power_off/power_on Cd(Mach) from RocketSpec geometry (see module docstring)."""
     grid = tuple(float(mach) for mach in (DEFAULT_MACH_GRID if mach_grid is None else mach_grid))
@@ -380,6 +383,60 @@ def compute_analytical_drag_curves(
         total_off = skin_friction_drag_cd(rocket, mach) + pressure_drag_cd(rocket, mach) + base_cd
         cd_power_off.append(total_off)
         cd_power_on.append(total_off - base_cd * plume)
+
+    if trace is not None:
+        a_ref = reference_area_m2(rocket)
+        trace.record_step(
+            step_id="aero.reference_area",
+            label="Área de Referência Aerodinâmica",
+            symbol="A_ref",
+            formula="A_ref = π · R_ref²",
+            substituted=f"π · {rocket.radius_m:.4f}² = {a_ref:.6f} m²",
+            value=a_ref,
+            unit="m²",
+            status="ok",
+            source_ref="physics/aerodynamics.py::reference_area_m2",
+            stage_id="aerodynamics",
+        )
+        trace.record_step(
+            step_id="aero.plume_relief",
+            label="Alívio de Arrasto de Base (Pluma)",
+            symbol="η_plume",
+            formula="η_plume = (A_exit / A_base) · η_emp",
+            substituted=(
+                f"{plume_area_fraction(rocket):.4f} · {PLUME_RELIEF_EFFICIENCY:.2f} = {plume:.4f}"
+            ),
+            value=plume,
+            unit="",
+            status="ok",
+            source_ref="physics/aerodynamics.py::plume_relief_fraction",
+            stage_id="aerodynamics",
+        )
+        for key, regime_label, target_mach in (
+            ("aero.cd_subsonic", "Cd Analítico Subsônico (M=0.30)", 0.30),
+            ("aero.cd_transonic", "Cd Analítico Transônico (M=0.95)", 0.95),
+            ("aero.cd_supersonic", "Cd Analítico Supersônico (M=1.50)", 1.50),
+        ):
+            cd_f = skin_friction_drag_cd(rocket, target_mach)
+            cd_p = pressure_drag_cd(rocket, target_mach)
+            cd_b = base_drag_coefficient(rocket, target_mach)
+            cd_tot = cd_f + cd_p + cd_b
+            cd_on = cd_tot - cd_b * plume
+            trace.record_step(
+                step_id=key,
+                label=regime_label,
+                symbol=f"Cd(M={target_mach:.2f})",
+                formula="Cd_off = Cd_friction + Cd_pressure + Cd_base",
+                substituted=(
+                    f"{cd_f:.4f} + {cd_p:.4f} + {cd_b:.4f} = {cd_tot:.4f} "
+                    f"(power-on={cd_on:.4f})"
+                ),
+                value=cd_tot,
+                unit="",
+                status="ok",
+                source_ref="physics/aerodynamics.py::compute_analytical_drag_curves",
+                stage_id="aerodynamics",
+            )
 
     return DragCurveTable(
         mach=list(grid),

@@ -21,6 +21,7 @@ from hefesto.domain import (
     AirBrakeHardwareSpec,
     BlueprintMarker,
     BlueprintPolygon,
+    CalculationTrace,
     ConstantDeploymentStrategy,
     DragCurveSpec,
     DragSource,
@@ -29,6 +30,7 @@ from hefesto.domain import (
     FinComponent,
     FinGeometryMode,
     FinSetSpec,
+    FlightInstantSnapshot,
     FlightResult,
     GrainSpec,
     IsaAtmosphereSpec,
@@ -56,7 +58,10 @@ from hefesto.domain import (
     SimulationConfig,
     SimulationResult,
     TargetApogeeStrategy,
+    TraceStage,
+    TraceStep,
     TubeComponent,
+    WatchpointAlert,
 )
 from hefesto.services import prepare_motor_build, prepare_rocket_build
 from hefesto.storage import CatalogStore, RunStore, resolve_storage_paths
@@ -546,5 +551,69 @@ def test_rocket_blueprint_geometry_pickle_and_json_roundtrip() -> None:
     payload["unexpected_field"] = 1
     with pytest.raises(ValidationError):
         RocketBlueprintGeometry.model_validate_json(json.dumps(payload))
+
+
+def test_calculation_trace_and_flight_snapshot_pickle_and_json_roundtrip() -> None:
+    trace = CalculationTrace(
+        mode="simulation",
+        stages=(
+            TraceStage(
+                stage_id="structure_inertia",
+                title="Estrutura & Inércia",
+                status="ok",
+                duration_ms=1.25,
+                steps=(
+                    TraceStep(
+                        step_id="structure.cg_dry",
+                        label="CG Seco",
+                        symbol="x_CG",
+                        formula="x_CG = Σ(m_i·x_i)/Σ(m_i)",
+                        substituted="23.2 / 18.8 = 1.234 m",
+                        value=1.234,
+                        unit="m",
+                        status="ok",
+                        source_ref="physics/inertia.py::compute_center_of_mass_m",
+                        component_id="component:0",
+                    ),
+                ),
+            ),
+        ),
+        watchpoints=(
+            WatchpointAlert(
+                watchpoint_id="wp.flight.static_margin",
+                label="Margem Estática",
+                condition="SM >= 1.5 cal",
+                observed_value=1.2,
+                threshold_value=1.5,
+                unit="cal",
+                severity="warn",
+                stage_id="safety_flutter",
+                time_s=0.45,
+            ),
+        ),
+        total_duration_ms=1.25,
+    )
+    assert pickle.loads(pickle.dumps(trace)) == trace
+    assert CalculationTrace.model_validate_json(trace.model_dump_json()) == trace
+
+    snap = FlightInstantSnapshot(
+        time_s=12.5,
+        altitude_agl_m=1420.5,
+        vertical_speed_m_s=85.2,
+        speed_m_s=92.4,
+        mach=0.28,
+        acceleration_m_s2=-12.1,
+        air_brake_commanded=0.8,
+        air_brake_actual=0.65,
+        air_brake_cd=0.78,
+    )
+    assert pickle.loads(pickle.dumps(snap)) == snap
+    assert FlightInstantSnapshot.model_validate_json(snap.model_dump_json()) == snap
+
+    snap_payload = json.loads(snap.model_dump_json())
+    snap_payload["extra_field"] = 42
+    with pytest.raises(ValidationError):
+        FlightInstantSnapshot.model_validate_json(json.dumps(snap_payload))
+
 
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from pydantic import ValidationError
@@ -12,6 +13,7 @@ from frontend.components.metrics_cards import (
 )
 from frontend.state.catalog_state import CatalogState
 from frontend.state.editor_state import RocketEditorState
+from frontend.state.topics import StateTopic
 from hefesto.domain import (
     BallisticsResult,
     ExecutionAuditReport,
@@ -30,6 +32,13 @@ from hefesto.services import (
     evaluate_simulation_flight_safety,
     run_ballistics_check,
     run_deterministic,
+)
+
+DEFAULT_PINNED_WATCH_IDS: tuple[str, ...] = (
+    "structure.dry_mass",
+    "structure.cg_dry",
+    "flight.apogee_agl",
+    "safety.flight.static_margin",
 )
 
 
@@ -78,7 +87,79 @@ class SimulationRunState:
     selected_flight_metrics: tuple[str, ...] = DEFAULT_FLIGHT_METRIC_KEYS
     selected_ballistics_metrics: tuple[str, ...] = DEFAULT_BALLISTICS_METRIC_KEYS
     auto_save_runs: bool = False
+    debug_drawer_open: bool = False
+    capture_trace_enabled: bool = True
+    selected_trace_stage_id: str | None = None
+    selected_trace_step_id: str | None = None
+    pinned_watch_ids: tuple[str, ...] = DEFAULT_PINNED_WATCH_IDS
+    scrubber_time_s: float = 0.0
     _run_token: int = field(default=0, repr=False, compare=False)
+    _topic_notifier: Callable[[StateTopic], None] | None = field(
+        default=None, repr=False, compare=False
+    )
+
+    def bind_topic_notifier(self, notifier: Callable[[StateTopic], None] | None) -> None:
+        """Bind a topic-scoped notification callback (e.g. AppState.notify)."""
+        self._topic_notifier = notifier
+
+    def _emit_simulation(self) -> None:
+        if self._topic_notifier is not None:
+            self._topic_notifier(StateTopic.SIMULATION)
+
+    def set_debug_drawer_open(self, is_open: bool) -> bool:
+        """Open or close the Run & Debug drawer and emit StateTopic.SIMULATION."""
+        self.debug_drawer_open = is_open
+        self._emit_simulation()
+        return self.debug_drawer_open
+
+    def toggle_debug_drawer(self) -> bool:
+        """Toggle the Run & Debug drawer visibility and emit StateTopic.SIMULATION."""
+        return self.set_debug_drawer_open(not self.debug_drawer_open)
+
+    def set_capture_trace_enabled(self, enabled: bool) -> bool:
+        """Toggle opt-in CalculationTrace capture for subsequent 6-DOF runs."""
+        self.capture_trace_enabled = enabled
+        self._emit_simulation()
+        return self.capture_trace_enabled
+
+    def select_trace_stage(self, stage_id: str | None) -> str | None:
+        """Select a stage in the Run & Debug call stack and emit StateTopic.SIMULATION."""
+        cleaned = stage_id.strip() if isinstance(stage_id, str) and stage_id.strip() else None
+        self.selected_trace_stage_id = cleaned
+        self._emit_simulation()
+        return self.selected_trace_stage_id
+
+    def select_trace_step(
+        self,
+        step_id: str | None,
+        *,
+        stage_id: str | None = None,
+    ) -> str | None:
+        """Select a step (and optional stage) in the Run & Debug inspector."""
+        if stage_id is not None:
+            self.selected_trace_stage_id = stage_id.strip() or None
+        cleaned = step_id.strip() if isinstance(step_id, str) and step_id.strip() else None
+        self.selected_trace_step_id = cleaned
+        self._emit_simulation()
+        return self.selected_trace_step_id
+
+    def toggle_watch_pin(self, step_id: str) -> tuple[str, ...]:
+        """Pin or unpin a step_id in the Run & Debug Watch list and emit SIMULATION."""
+        cleaned = step_id.strip()
+        if not cleaned:
+            return self.pinned_watch_ids
+        if cleaned in self.pinned_watch_ids:
+            self.pinned_watch_ids = tuple(item for item in self.pinned_watch_ids if item != cleaned)
+        else:
+            self.pinned_watch_ids = (*self.pinned_watch_ids, cleaned)
+        self._emit_simulation()
+        return self.pinned_watch_ids
+
+    def set_scrubber_time(self, time_s: float) -> float:
+        """Update the Time Scrubber instant in seconds and emit StateTopic.SIMULATION."""
+        self.scrubber_time_s = max(0.0, float(time_s))
+        self._emit_simulation()
+        return self.scrubber_time_s
 
     def invalidate(self, *, clear_ballistics: bool = False) -> None:
         """Drop telemetry produced by a previous rocket/motor/drag configuration."""
@@ -172,6 +253,7 @@ class SimulationRunState:
             else (config if config is not None else self.simulation_config)
         )
         self.last_result = result
+        self.scrubber_time_s = 0.0
         self.simulation_config = resolved_config
         self.ballistics_preview = result.ballistics
         self.safety_preview = result.safety
@@ -313,7 +395,11 @@ class SimulationRunState:
             else:
                 target_config = self.compose_config(catalog_state, editor_state)
 
-            result = run_deterministic(target_config, repo_root=self.repo_root)
+            result = run_deterministic(
+                target_config,
+                repo_root=self.repo_root,
+                capture_trace=self.capture_trace_enabled,
+            )
             self.simulation_config = target_config
             self.apply_result(result, config=target_config)
             return result
@@ -360,4 +446,4 @@ class SimulationRunState:
             return None
 
 
-__all__ = ["SimulationRunState", "classify_run_error"]
+__all__ = ["DEFAULT_PINNED_WATCH_IDS", "SimulationRunState", "classify_run_error"]

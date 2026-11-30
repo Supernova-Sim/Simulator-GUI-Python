@@ -17,6 +17,8 @@ from hefesto.domain import (
     RocketSpec,
     SafetyCriterion,
     SafetyReport,
+    TraceCollector,
+    TraceStatus,
 )
 from hefesto.physics.constants import STANDARD_GRAVITY_M_S2
 from hefesto.physics.geometry import hollow_cylinder_volume_m3
@@ -454,6 +456,16 @@ def _eval_recovery(
     return (c_shock, c_imp), max_n, max_g
 
 
+def _flight_status_to_trace(status: FlightSafetyStatus) -> TraceStatus:
+    if status == FlightSafetyStatus.PASS:
+        return "ok"
+    if status == FlightSafetyStatus.WARN:
+        return "warn"
+    if status == FlightSafetyStatus.FAIL:
+        return "fail"
+    return "skipped"
+
+
 def evaluate_flight_safety(
     flight: FlightResult,
     *,
@@ -461,6 +473,7 @@ def evaluate_flight_safety(
     motor: MotorSpec | None = None,
     motor_safety: SafetyReport | None = None,
     limits: FlightSafetyLimits | None = None,
+    trace: TraceCollector | None = None,
 ) -> FlightSafetyReport:
     """Evaluate all Flight Safety Envelope criteria from FlightResult and optional specs."""
     lim = DEFAULT_FLIGHT_SAFETY_LIMITS if limits is None else limits
@@ -481,6 +494,72 @@ def evaluate_flight_safety(
         overall = FlightSafetyStatus.PASS
     else:
         overall = FlightSafetyStatus.NOT_EVALUATED
+
+    if trace is not None:
+        _meta: dict[str, tuple[str, str, str, str | None]] = {
+            "fin_flutter": (
+                "SF_flutter",
+                "V_f = a·√(G·(AR+2)·(t/c_r)³ / (1.3371·AR³·(λ+1)·P)); SF = V_f / V_max",
+                "physics/flight_safety.py::compute_fin_flutter_velocity_ms",
+                "fin_set",
+            ),
+            "static_margin": (
+                "SM",
+                "SM = (x_CP - x_CG) / D",
+                "physics/flight_safety.py::evaluate_flight_safety",
+                None,
+            ),
+            "rail_exit_velocity": (
+                "V_rail",
+                "V_rail ≥ V_min",
+                "physics/flight_safety.py::evaluate_flight_safety",
+                "rail_buttons",
+            ),
+            "twr": (
+                "TWR",
+                "TWR = (I_total / t_burn) / (m_0 · g)",
+                "physics/flight_safety.py::evaluate_flight_safety",
+                "motor_casing",
+            ),
+            "max_q": (
+                "Max-Q",
+                "q_max = max(0.5 · ρ · V²)",
+                "physics/flight_safety.py::evaluate_flight_safety",
+                None,
+            ),
+            "g_max": (
+                "G_max",
+                "G_max = max(|a_axial|) / g",
+                "physics/flight_safety.py::evaluate_flight_safety",
+                None,
+            ),
+            "impact_speed": (
+                "V_imp",
+                "V_impact ≤ V_max_pouso",
+                "physics/flight_safety.py::evaluate_flight_safety",
+                "parachute:0",
+            ),
+        }
+        for chk in checks:
+            if chk.key not in _meta:
+                continue
+            sym, formula, src_ref, comp_id = _meta[chk.key]
+            trace.record_step(
+                step_id=f"safety.flight.{chk.key}",
+                label=chk.name,
+                symbol=sym,
+                formula=formula,
+                substituted=chk.detail or (
+                    f"{chk.value:.3g} {chk.unit}".strip() if chk.value is not None else "n/a"
+                ),
+                value=chk.value,
+                unit=chk.unit,
+                status=_flight_status_to_trace(chk.status),
+                source_ref=src_ref,
+                component_id=comp_id,
+                notes=chk.recommendation,
+                stage_id="safety_flutter",
+            )
 
     return FlightSafetyReport(
         limits=lim,

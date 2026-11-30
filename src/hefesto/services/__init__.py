@@ -10,6 +10,8 @@ from __future__ import annotations
 from hefesto.physics import (
     DEFAULT_MIN_CASE_SAFETY_FACTOR,
     DEFAULT_TARGET_CASE_SAFETY_FACTOR,
+    flight_time_bounds,
+    sample_flight_state_at_time,
 )
 from hefesto.services.asset_service import (
     asset_exists,
@@ -101,6 +103,7 @@ from hefesto.services.safety_service import evaluate_simulation_flight_safety
 from hefesto.services.simulation_service import (
     build_mission_from_preset,
     build_mission_from_selection,
+    build_static_calculation_trace,
     compose_simulation_config,
     parse_air_brake_drag_csv,
     prepare_motor_build,
@@ -128,6 +131,7 @@ __all__ = [
     "build_mission_from_selection",
     "build_motor_spec",
     "build_rocket_spec",
+    "build_static_calculation_trace",
     "build_working_rocket_blueprint",
     "calculate_rocket_dry_mass_kg",
     "combine_motor_overrides",
@@ -137,6 +141,7 @@ __all__ = [
     "estimate_motor_casing_fixed_hardware_mass_kg",
     "evaluate_safety",
     "evaluate_simulation_flight_safety",
+    "flight_time_bounds",
     "get_catalog_overview",
     "import_and_save_ork_rocket",
     "import_openmotor_ric",
@@ -179,6 +184,7 @@ __all__ = [
     "run_deterministic",
     "run_motor_ballistics",
     "run_motor_ballistics_for_preset",
+    "sample_flight_state_at_time",
     "save_limits_preset",
     "save_mission_preset",
     "save_motor_preset",

@@ -624,6 +624,7 @@ def build_working_rocket_blueprint(
     rocket: RocketSpec,
     motor: MotorSpec | None = None,
     *,
+    air_brake_deployment: float | None = None,
     air_brake_preview_deployment: float = 0.65,
     cp_axial_m: float | None = None,
 ) -> RocketBlueprintGeometry:
@@ -631,6 +632,7 @@ def build_working_rocket_blueprint(
     return build_rocket_blueprint_geometry(
         rocket,
         motor=motor,
+        air_brake_deployment=air_brake_deployment,
         air_brake_preview_deployment=air_brake_preview_deployment,
         cp_axial_m=cp_axial_m,
     )

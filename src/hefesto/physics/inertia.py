@@ -6,6 +6,7 @@ import math
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from hefesto.domain import TraceCollector
 from hefesto.physics.constants import GEOMETRY_TOLERANCE_M
 
 
@@ -69,7 +70,11 @@ def fin_set_inertia_kg_m2(
     return i_transverse, i_longitudinal
 
 
-def compute_center_of_mass_m(contributions: Sequence[InertiaContribution]) -> float:
+def compute_center_of_mass_m(
+    contributions: Sequence[InertiaContribution],
+    *,
+    trace: TraceCollector | None = None,
+) -> float:
     """Compute mass-weighted center of mass along the vehicle longitudinal axis."""
     if not contributions:
         raise ValueError("At least one InertiaContribution is required")
@@ -81,12 +86,28 @@ def compute_center_of_mass_m(contributions: Sequence[InertiaContribution]) -> fl
             raise ValueError(f"{item.name}.cg_m must be finite, got {item.cg_m!r}")
         total_mass += item.mass_kg
         moment += item.mass_kg * item.cg_m
-    return moment / total_mass if total_mass > 0.0 else 0.0
+    cg = moment / total_mass if total_mass > 0.0 else 0.0
+    if trace is not None:
+        trace.record_step(
+            step_id="structure.cg_dry",
+            label="Centro de Gravidade Seco (CG)",
+            symbol="x_CG,dry",
+            formula="x_CG = Σ(m_i · x_i) / Σ(m_i)",
+            substituted=f"{moment:.4f} / {total_mass:.4f} = {cg:.4f} m",
+            value=cg,
+            unit="m",
+            status="ok",
+            source_ref="physics/inertia.py::compute_center_of_mass_m",
+            stage_id="structure_inertia",
+        )
+    return cg
 
 
 def compute_steiner_inertia_kg_m2(
     contributions: Sequence[InertiaContribution],
     reference_cg_m: float | None = None,
+    *,
+    trace: TraceCollector | None = None,
 ) -> tuple[float, float, float]:
     """Aggregate local inertias via parallel-axis theorem into RocketPy (I_t, I_t, I_l)."""
     cg = (
@@ -99,6 +120,8 @@ def compute_steiner_inertia_kg_m2(
 
     i_longitudinal = 0.0
     i_transverse = 0.0
+    local_t_sum = 0.0
+    steiner_shift_sum = 0.0
     for item in contributions:
         _require_non_negative_finite(item.mass_kg, f"{item.name}.mass_kg")
         _require_non_negative_finite(
@@ -107,8 +130,40 @@ def compute_steiner_inertia_kg_m2(
         _require_non_negative_finite(
             item.i_longitudinal_local_kg_m2, f"{item.name}.i_longitudinal_local_kg_m2"
         )
+        shift_term = item.mass_kg * ((item.cg_m - cg) ** 2)
         i_longitudinal += item.i_longitudinal_local_kg_m2
-        i_transverse += item.i_transverse_local_kg_m2 + item.mass_kg * ((item.cg_m - cg) ** 2)
+        i_transverse += item.i_transverse_local_kg_m2 + shift_term
+        local_t_sum += item.i_transverse_local_kg_m2
+        steiner_shift_sum += shift_term
+
+    if trace is not None:
+        trace.record_step(
+            step_id="structure.i_transverse",
+            label="Momento de Inércia Transversal (Steiner)",
+            symbol="I_t",
+            formula="I_t = Σ(I_cm,i + m_i · (x_i - x_CG)²)",
+            substituted=(
+                f"ΣI_cm={local_t_sum:.4f} + Σm·d²={steiner_shift_sum:.4f} = "
+                f"{i_transverse:.4f} kg·m²"
+            ),
+            value=i_transverse,
+            unit="kg·m²",
+            status="ok",
+            source_ref="physics/inertia.py::compute_steiner_inertia_kg_m2",
+            stage_id="structure_inertia",
+        )
+        trace.record_step(
+            step_id="structure.i_longitudinal",
+            label="Momento de Inércia Longitudinal",
+            symbol="I_l",
+            formula="I_l = Σ(I_l,local,i)",
+            substituted=f"Σ({len(contributions)} itens) = {i_longitudinal:.5f} kg·m²",
+            value=i_longitudinal,
+            unit="kg·m²",
+            status="ok",
+            source_ref="physics/inertia.py::compute_steiner_inertia_kg_m2",
+            stage_id="structure_inertia",
+        )
 
     return (i_transverse, i_transverse, i_longitudinal)
 
